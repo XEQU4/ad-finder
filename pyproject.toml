@@ -1,0 +1,16 @@
+[project]
+name = "adfinder"
+version = "0.1.0"
+description = "Add your description here"
+requires-python = ">=3.13"
+dependencies = [
+    "aiogram>=3.24.0",
+    "apscheduler>=3.11.2",
+    "apscheduler-di>=0.1.0",
+    "asyncpg>=0.31.0",
+    "colorama>=0.4.6",
+    "dotenv>=0.9.9",
+    "pytz>=2025.2",
+    "redis>=7.1.0",
+    "six>=1.17.0",
+]
