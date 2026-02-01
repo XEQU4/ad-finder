@@ -108,17 +108,6 @@ async def create_tables() -> None:
                     """
                 )
 
-                # Creating table history_requests
-                await conn.execute(
-                    """
-                    CREATE TABLE history_requests (
-                        group_id            BIGINT NOT NULL REFERENCES telegram_groups(group_id) ON DELETE CASCADE,
-                        requested_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-                        PRIMARY KEY (group_id)
-                    );
-                    """
-                )
-
                 # Creating table group_filters
                 await conn.execute(
                     """

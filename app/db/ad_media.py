@@ -8,59 +8,6 @@ log = logging.getLogger(__name__)
 MediaType = Literal["photo", "video"]
 
 
-async def add_ad_media(
-        ad_id: int,
-        file_id: str,
-        media_type: MediaType,
-        position: int = 0,
-) -> int:
-    """
-    Добавить одно медиа к объявлению.
-    Возвращает id записи.
-    """
-    if media_type not in ("photo", "video"):
-        raise ValueError("Invalid media_type")
-
-    log.debug(
-        "[DB] Adding ad media: ad_id=%s, media_type=%s, position=%s",
-        ad_id,
-        media_type,
-        position,
-    )
-
-    pool = await db.get_pool()
-
-    async with pool.acquire() as conn:
-        row = await conn.fetchrow(
-            """
-            INSERT INTO ad_media (ad_id, file_id, media_type, position)
-            VALUES ($1, $2, $3, $4)
-            RETURNING id;
-            """,
-            ad_id,
-            file_id,
-            media_type,
-            position,
-        )
-
-    if not row:
-        log.error(
-            "[DB] Failed to insert ad media: ad_id=%s, file_id=%s",
-            ad_id,
-            file_id,
-        )
-
-        raise RuntimeError("Не удалось добавить медиа")
-
-    log.info(
-        "[DB] Ad media added: ad_media_id=%s, ad_id=%s",
-        row["id"],
-        ad_id,
-    )
-
-    return int(row["id"])
-
-
 async def add_ad_media_bulk(
         ad_id: int,
         media: Iterable[tuple[str, MediaType]],

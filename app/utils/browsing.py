@@ -2,20 +2,34 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 
 
-async def get_browsing_list(query_message: CallbackQuery | Message, state: FSMContext, browsing_list: list, which_list: str) -> list:
+async def get_browsing_list(
+        query_message: CallbackQuery | Message,
+        state: FSMContext,
+        browsing_list: list,
+        which_list: str
+) -> list:
+    """
+    Выдает список для клавиатуры с листанием вперед-назад
+
+    :param query_message:   объект CallbackQuery | Message
+    :param state:           состояние FSMContext
+    :param browsing_list:   список из данных, с которого вовзратится текущий список для листания
+    :param which_list:      tags | categories
+    :return:
+    """
     if isinstance(query_message, Message):
         now_name = f"now_{which_list}"
         next_name = f"next_{which_list}"
 
         now_index = 0
-        next_index = 5
+        next_index = 15 if which_list == 'tags' else 5
 
         await state.update_data({
             now_name: now_index,
             next_name: next_index,
         })
 
-        return browsing_list[:5]
+        return browsing_list[:15] if which_list == 'tags' else browsing_list[:5]
 
     btype = (
         'now' if query_message.data.startswith('now')
@@ -29,12 +43,12 @@ async def get_browsing_list(query_message: CallbackQuery | Message, state: FSMCo
     next_name = f"next_{which_list}"
 
     now_index = data.get(now_name, 0)
-    next_index = data.get(next_name, 5)
+    next_index = data.get(next_name, 15 if which_list == 'tags' else 5)
 
     total = len(browsing_list)
 
     # шаг листания
-    step = 5
+    step = 15 if which_list == 'tags' else 5
 
     if btype == 'now':
         # шаг назад

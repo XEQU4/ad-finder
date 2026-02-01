@@ -11,7 +11,7 @@ async def create_ad(
         owner_telegram_id: int,
         category_id: int,
         description: Optional[str],
-        price: float,
+        price: int,
         expires_at: datetime,
 ) -> int:
     """

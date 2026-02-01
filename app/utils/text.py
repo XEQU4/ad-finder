@@ -7,10 +7,12 @@ from aiogram.types import CallbackQuery, Message, InlineKeyboardMarkup, ReplyKey
 log = logging.getLogger(__name__)
 
 
-async def edit_text(query_message: CallbackQuery | Message,
-                    text: str,
-                    markup: InlineKeyboardMarkup | ReplyKeyboardMarkup,
-                    handler: str):
+async def edit_text(
+        query_message: CallbackQuery | Message,
+        text: str,
+        markup: InlineKeyboardMarkup | ReplyKeyboardMarkup,
+        handler: str
+) -> None:
     if isinstance(query_message, CallbackQuery):
         try:
             await query_message.message.edit_text(text=text, reply_markup=markup, parse_mode=ParseMode.HTML)

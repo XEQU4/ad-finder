@@ -1,32 +1,27 @@
 from aiogram.fsm.state import StatesGroup, State
 
 
-class AdminAdd(StatesGroup):
-    wait_admin_id = State()
+class CategoryAdd(StatesGroup):
+    wait_category_name = State()
     confirm = State()
 
 
-class AdminDel(StatesGroup):
+class AdAdd(StatesGroup):
+    wait_category_name = State()
+    wait_tags = State()
+    wait_medias = State()
+    wait_description = State()
+    wait_price = State()
+    wait_publish_date = State()
     confirm = State()
 
 
-class GroupAdd(StatesGroup):
+class AdGroup(StatesGroup):
     wait_group_id = State()
     confirm = State()
 
 
-class GroupDel(StatesGroup):
-    confirm = State()
-
-
-class MessageDel(StatesGroup):
-    confirm = State()
-
-
-class UserAdd(StatesGroup):
-    wait_user_id = State()
-    confirm = State()
-
-
-class UserDel(StatesGroup):
+class AdFilter(StatesGroup):
+    wait_category_name = State()
+    wait_tags = State()
     confirm = State()

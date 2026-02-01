@@ -9,41 +9,30 @@ def colored_ball(bool_object: bool) -> str:
     return '🟢' if bool_object else '🔴'
 
 
-class IKB:
+class OwnerIKB:
     """
-    Class with inline keyboard functions for admins.
+    Class with inline keyboard functions for the owner.
     """
 
     @staticmethod
-    async def start_menu(is_owner: bool) -> InlineKeyboardMarkup:
-        """
-        Build the main admin menu.
-        Includes extra options if the user is the owner.
-
-        :param is_owner: whether the user has owner rights
-        """
-
+    async def start_menu() -> InlineKeyboardMarkup:
         keyboard = [
             [
-                InlineKeyboardButton(text='📇 Пользователи', callback_data='users'),
+                InlineKeyboardButton(text='📌 Создать пост', callback_data='ad-create'),
             ],
             [
-                InlineKeyboardButton(text='📝 Сообщения', callback_data='messages'),
+                InlineKeyboardButton(text='📦 Моя группа фильтрации', callback_data='ad-filter-group'),
             ],
             [
-                InlineKeyboardButton(text='🔖 Регулярки', callback_data='regexes'),
+                InlineKeyboardButton(text='🔎 Отфильтровать к себе', callback_data='ad-filter'),
             ],
             [
-                InlineKeyboardButton(text='🗃 Группы', callback_data='groups'),
+                InlineKeyboardButton(text='🗃 Управление категориями', callback_data='cat-manage'),
+            ],
+            [
+                InlineKeyboardButton(text='🔖 Справочник', callback_data='help'),
             ],
         ]
-
-        if is_owner:
-            keyboard.append(
-                [
-                    InlineKeyboardButton(text='🪪 Админы', callback_data='admins'),
-                ]
-            )
 
         return InlineKeyboardMarkup(
             inline_keyboard=keyboard,

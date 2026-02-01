@@ -43,7 +43,7 @@ async def start_scheduler() -> None:
 
         run_date = datetime.now(tz=moscow_tz) + timedelta(seconds=5)
         scheduler.add_job(
-            check_start(),
+            check_start,
             trigger="date",
             run_date=run_date,
             id="check_start",
