@@ -6,6 +6,8 @@ log = logging.getLogger(__name__)
 
 
 async def user_exists(telegram_id: int) -> bool:
+    log.debug("[DB] Check user exists: telegram_id=%s", telegram_id)
+
     pool = await db.get_pool()
 
     async with pool.acquire() as conn:
@@ -18,26 +20,46 @@ async def user_exists(telegram_id: int) -> bool:
             telegram_id,
         )
 
-    return row is not None
+    exists = row is not None
+
+    log.debug(
+        "[DB] User exists result: telegram_id=%s, exists=%s",
+        telegram_id,
+        exists,
+    )
+
+    return exists
 
 
 async def group_exists(group_id: int) -> bool:
+    log.debug("[DB] Check group exists: group_id=%s", group_id)
+
     pool = await db.get_pool()
 
     async with pool.acquire() as conn:
         row = await conn.fetchrow(
             """
             SELECT 1
-            FROM groups
+            FROM telegram_groups
             WHERE id = $1;
             """,
             group_id,
         )
 
-    return row is not None
+    exists = row is not None
+
+    log.debug(
+        "[DB] Group exists result: group_id=%s, exists=%s",
+        group_id,
+        exists,
+    )
+
+    return exists
 
 
 async def category_exists(category_id: int) -> bool:
+    log.debug("[DB] Check category exists: category_id=%s", category_id)
+
     pool = await db.get_pool()
 
     async with pool.acquire() as conn:
@@ -51,21 +73,12 @@ async def category_exists(category_id: int) -> bool:
             category_id,
         )
 
-    return row is not None
+    exists = row is not None
 
+    log.debug(
+        "[DB] Category exists result: category_id=%s, exists=%s",
+        category_id,
+        exists,
+    )
 
-async def is_group_owner(group_id: int, user_id: int) -> bool:
-    pool = await db.get_pool()
-
-    async with pool.acquire() as conn:
-        row = await conn.fetchrow(
-            """
-            SELECT 1
-            FROM groups
-            WHERE id = $1 AND owner_user_id = $2;
-            """,
-            group_id,
-            user_id,
-        )
-
-    return row is not None
+    return exists

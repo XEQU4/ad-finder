@@ -15,6 +15,13 @@ async def upsert_user(
     Create user if not exists or update basic info.
     Returns internal user id.
     """
+    log.debug(
+        "[DB] Upsert user: telegram_id=%s, username=%s, first_name=%s",
+        telegram_id,
+        username,
+        first_name,
+    )
+
     pool = await db.get_pool()
 
     row = await pool.fetchrow(
@@ -33,24 +40,41 @@ async def upsert_user(
     )
 
     if not row:
+        log.error("[DB] Failed to upsert user: telegram_id=%s", telegram_id)
         raise RuntimeError("Failed to upsert user")
 
-    return int(row["id"])
+    log.info("[DB] User upserted: telegram_id=%s", telegram_id)
+
+    return int(row["telegram_id"])
 
 
-async def get_user_by_telegram_id(telegram_id: int) -> Optional[dict]:
+async def get_user_by_telegram_id(
+        telegram_id: int
+) -> Optional[dict]:
+    """
+    Используется для получения данных пользователя из базы данных
+    по его телеграм id.
+    Возвращает либо данные в виде словаря, либо None.
+    """
+    log.debug("[DB] Fetching user by telegram_id=%s", telegram_id)
+
     pool = await db.get_pool()
 
     row = await pool.fetchrow(
         """
-        SELECT id, telegram_id, username, first_name, role
+        SELECT telegram_id, username, first_name, role
         FROM users
         WHERE telegram_id = $1;
         """,
         telegram_id,
     )
 
-    return dict(row) if row else None
+    if row:
+        log.info("[DB] User found: telegram_id=%s", telegram_id)
+        return dict(row)
+
+    log.info("[DB] User not found: telegram_id=%s", telegram_id)
+    return None
 
 
 async def get_owner_id() -> list[int]:
@@ -64,10 +88,16 @@ async def get_owner_id() -> list[int]:
         """
     )
 
-    return [int(r["telegram_id"]) for r in rows]
+    owners = [int(r["telegram_id"]) for r in rows]
+
+    log.info("[DB] Owners fetched: count=%s", len(owners))
+
+    return owners
 
 
 async def set_owner(telegram_id: int) -> None:
+    log.info("[DB] Setting owner role: telegram_id=%s", telegram_id)
+
     pool = await db.get_pool()
 
     result = await pool.execute(
@@ -80,7 +110,10 @@ async def set_owner(telegram_id: int) -> None:
     )
 
     if result == "UPDATE 0":
+        log.error("[DB] Cannot set owner, user not found: telegram_id=%s", telegram_id)
         raise RuntimeError("User not found, cannot set owner")
+
+    log.info("[DB] Owner role set: telegram_id=%s", telegram_id)
 
 
 async def is_owner(telegram_id: int) -> bool:
@@ -95,7 +128,15 @@ async def is_owner(telegram_id: int) -> bool:
         telegram_id,
     )
 
-    return row is not None
+    is_owner_flag = row is not None
+
+    log.debug(
+        "[DB] Owner check: telegram_id=%s, is_owner=%s",
+        telegram_id,
+        is_owner_flag,
+    )
+
+    return is_owner_flag
 
 
 # Любой /start:

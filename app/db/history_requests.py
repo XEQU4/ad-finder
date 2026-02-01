@@ -10,6 +10,15 @@ log = logging.getLogger(__name__)
 async def get_last_history_request(
     group_id: int,
 ) -> Optional[datetime]:
+    """
+    Используется для получения времени последнего использования
+    команды для отфильтровки в свою группу
+
+    :param group_id:    telegram chat id группы
+    :return:            datetime | None
+    """
+    log.debug("[DB] Fetching last history request: group_id=%s", group_id)
+
     pool = await db.get_pool()
 
     async with pool.acquire() as conn:
@@ -17,27 +26,57 @@ async def get_last_history_request(
             """
             SELECT requested_at
             FROM history_requests
-            WHERE group_id = $1
-            ORDER BY requested_at DESC
-            LIMIT 1;
+            WHERE group_id = $1;
             """,
             group_id,
         )
 
-    return row["requested_at"] if row else None
+    if row:
+        log.info(
+            "[DB] Last history request found: group_id=%s, requested_at=%s",
+            group_id,
+            row["requested_at"],
+        )
+        return row["requested_at"]
+
+    log.info(
+        "[DB] No history request found: group_id=%s",
+        group_id,
+    )
+    return None
 
 
-async def log_history_request(group_id: int) -> None:
+async def log_history_request(
+        group_id: int
+) -> None:
+    """
+    Используется
+
+    :param group_id:
+    :return:
+    """
+    log.debug(
+        "[DB] Logging history request: group_id=%s",
+        group_id,
+    )
+
     pool = await db.get_pool()
 
     async with pool.acquire() as conn:
         await conn.execute(
             """
-            INSERT INTO history_requests (group_id)
-            VALUES ($1);
+            INSERT INTO history_requests (group_id, requested_at)
+            VALUES ($1, NOW())
+            ON CONFLICT (group_id)
+            DO UPDATE SET requested_at = EXCLUDED.requested_at;
             """,
             group_id,
         )
+
+    log.info(
+        "[DB] History request logged/updated: group_id=%s",
+        group_id,
+    )
 
 
 def history_request_allowed(
