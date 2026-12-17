@@ -1,6 +1,8 @@
 """
-The user's group for filtered posts. A group is linked by adding the bot to it:
-whoever added the bot becomes its owner in the bot. One group per user.
+The user's group for filtered posts. One group per user. Two ways to link it:
+- add the bot to the group: whoever added it becomes the group's owner in the bot;
+- pick the group with the "📎 Выбрать группу" button in the bot. This one also works when the bot was added
+  by an anonymous admin, because then Telegram does not tell who added it.
 """
 import contextlib
 import html
@@ -10,12 +12,13 @@ from aiogram import Bot, F, Router
 from aiogram.enums import ChatType
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
 from aiogram.filters import JOIN_TRANSITION, LEAVE_TRANSITION, ChatMemberUpdatedFilter
-from aiogram.types import CallbackQuery, ChatMemberUpdated, Message
+from aiogram.types import CallbackQuery, ChatMemberUpdated, Message, ReplyKeyboardRemove
 
 from app.db.groups import get_group, get_user_group, link_group, migrate_group, unlink_group
 from app.db.users import upsert_user
 from app.keyboards.callbacks import GroupCb, MenuCb
 from app.keyboards.user_ikb import UserIKB
+from app.keyboards.user_rkb import CANCEL_TEXT, CHOOSE_GROUP_REQUEST_ID, UserRKB
 from app.utils.notify import send_to_user
 from app.utils.text import edit_text
 
@@ -29,6 +32,18 @@ GROUP_TYPES = {ChatType.GROUP, ChatType.SUPERGROUP}
 async def bot_added_to_group(event: ChatMemberUpdated, bot: Bot) -> None:
     user = event.from_user
     title = event.chat.title or str(event.chat.id)
+
+    # Added by an anonymous admin: Telegram sends the service account "Group" instead of the person
+    if user.is_bot:
+        me = await bot.me()
+        with contextlib.suppress(TelegramBadRequest, TelegramForbiddenError):
+            await bot.send_message(
+                event.chat.id,
+                "👋 Меня добавили от имени группы, поэтому не знаю, к кому её привязать.\n\n"
+                f"Откройте @{me.username} → «📦 Моя группа для подборок» → «📎 Выбрать группу» "
+                "и выберите эту группу.",
+            )
+        return
 
     await upsert_user(user.id, user.username, user.first_name)
     await link_group(user.id, event.chat.id, event.chat.title)
@@ -88,6 +103,44 @@ async def group_menu(query: CallbackQuery, bot: Bot) -> None:
         )
 
     await edit_text(query, text, UserIKB.group_menu(add_url, linked=bool(group)), "group_menu")
+    await query.message.answer(
+        "Если бот уже в группе, нажмите «📎 Выбрать группу» внизу и выберите её из списка.",
+        reply_markup=UserRKB.choose_group(),
+    )
+
+
+@router.message(F.chat_shared.request_id == CHOOSE_GROUP_REQUEST_ID, F.chat.type == ChatType.PRIVATE)
+async def group_chosen(message: Message, bot: Bot) -> None:
+    shared = message.chat_shared
+    user = message.from_user
+    title = shared.title or str(shared.chat_id)
+
+    try:
+        member = await bot.get_chat_member(shared.chat_id, bot.id)
+    except (TelegramBadRequest, TelegramForbiddenError):
+        member = None
+    if member is None or member.status in {"left", "kicked"}:
+        await message.answer(
+            "Бота нет в этой группе — сначала добавьте его туда.",
+            reply_markup=ReplyKeyboardRemove(),
+        )
+        return
+
+    await upsert_user(user.id, user.username, user.first_name)
+    await link_group(user.id, shared.chat_id, shared.title)
+    log.info(f"[group_chosen] Group {shared.chat_id} linked to {user.id}")
+
+    await message.answer(
+        f"✅ Группа «{html.escape(title)}» привязана. Подборки объявлений будут приходить туда.",
+        reply_markup=ReplyKeyboardRemove(),
+    )
+    await message.answer("🏠 Главное меню — /menu", reply_markup=UserIKB.back_to_menu())
+
+
+@router.message(F.text == CANCEL_TEXT, F.chat.type == ChatType.PRIVATE)
+async def choose_group_cancel(message: Message) -> None:
+    await message.answer("Хорошо, группу не меняем.", reply_markup=ReplyKeyboardRemove())
+    await message.answer("🏠 Главное меню — /menu", reply_markup=UserIKB.back_to_menu())
 
 
 @router.callback_query(GroupCb.filter(F.action == "unlink"), F.message.chat.type == ChatType.PRIVATE)

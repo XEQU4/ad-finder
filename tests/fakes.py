@@ -3,8 +3,8 @@ from datetime import datetime, timezone
 
 from aiogram import Bot
 from aiogram.client.session.base import BaseSession
-from aiogram.methods import EditMessageText, GetMe, SendMediaGroup, SendMessage, SendPhoto, SendVideo
-from aiogram.types import Chat, Message, User
+from aiogram.methods import EditMessageText, GetChatMember, GetMe, SendMediaGroup, SendMessage, SendPhoto, SendVideo
+from aiogram.types import Chat, ChatMemberMember, Message, User
 
 BOT_USER = User(id=42, is_bot=True, first_name="AdFinder", username="adfinder_test_bot")
 
@@ -33,6 +33,8 @@ class FakeSession(BaseSession):
 
         if isinstance(method, GetMe):
             return BOT_USER
+        if isinstance(method, GetChatMember):
+            return ChatMemberMember(user=BOT_USER)
         if isinstance(method, SendMediaGroup):
             return [self._message(method.chat_id) for _ in method.media]
         if isinstance(method, (SendMessage, SendPhoto, SendVideo, EditMessageText)):

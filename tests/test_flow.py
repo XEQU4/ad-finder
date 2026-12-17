@@ -16,6 +16,7 @@ from aiogram.methods import DeleteMessages, SendMediaGroup, SendMessage
 from aiogram.types import (
     CallbackQuery,
     Chat,
+    ChatShared,
     ChatMemberLeft,
     ChatMemberMember,
     ChatMemberUpdated,
@@ -97,10 +98,16 @@ class Telegram:
             id=str(next(_update_ids)), from_user=self._user(user_id), chat_instance="x", data=data, message=menu,
         ))
 
-    async def add_bot_to_group(self, user_id, group_id, title):
+    async def choose_group(self, user_id, group_id, title):
+        await self._feed(message=self._message(
+            user_id, chat_shared=ChatShared(request_id=1, chat_id=group_id, title=title),
+        ))
+
+    async def add_bot_to_group(self, user_id, group_id, title, anonymous=False):
+        adder = User(id=1087968824, is_bot=True, first_name="Group") if anonymous else self._user(user_id)
         await self._feed(my_chat_member=ChatMemberUpdated(
             chat=Chat(id=group_id, type="supergroup", title=title),
-            from_user=self._user(user_id),
+            from_user=adder,
             date=datetime.now(timezone.utc),
             old_chat_member=ChatMemberLeft(user=BOT_USER),
             new_chat_member=ChatMemberMember(user=BOT_USER),
@@ -240,7 +247,21 @@ def test_full_flow(tg):
         await tg.press(CLIENT, MenuCb(action="filter"))
         assert "Сначала привяжите группу" in tg.last_text_to(CLIENT)
 
-        await tg.add_bot_to_group(CLIENT, GROUP_ID, "Моя лента")
+        # Added by an anonymous admin: not linked, the group gets instructions instead
+        await tg.add_bot_to_group(CLIENT, GROUP_ID, "Моя лента", anonymous=True)
+        assert await groups_db.get_group(GROUP_ID) is None
+        assert "Выбрать группу" in tg.last_text_to(GROUP_ID)
+
+        # Linked by choosing it in the bot
+        await tg.press(CLIENT, MenuCb(action="group"))
+        await tg.choose_group(CLIENT, GROUP_ID, "Моя лента")
+        assert (await groups_db.get_user_group(CLIENT))["group_id"] == GROUP_ID
+        assert any("Группа «Моя лента» привязана" in t for t in tg.texts_to(CLIENT))
+
+        # Adding the bot as a regular admin links the group too
+        await tg.add_bot_to_group(CLIENT, -1009001, "Вторая лента")
+        assert (await groups_db.get_user_group(CLIENT))["group_id"] == -1009001
+        await tg.choose_group(CLIENT, GROUP_ID, "Моя лента")
         assert (await groups_db.get_user_group(CLIENT))["group_id"] == GROUP_ID
 
         await tg.press(CLIENT, MenuCb(action="filter"))
