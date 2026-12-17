@@ -89,9 +89,8 @@ async def stop_ad(query: CallbackQuery, callback_data: MyAdCb, bot: Bot) -> None
     deleted = False
     if ad["channel_message_id"]:
         with contextlib.suppress(TelegramBadRequest, TelegramForbiddenError):
-            # An album: the first message ID is stored, the rest follow it
-            count = max(1, len(ad["media"]))
-            ids = list(range(ad["channel_message_id"], ad["channel_message_id"] + count))
+            # Posts published before all IDs were stored have only the first one
+            ids = ad["channel_message_ids"] or [ad["channel_message_id"]]
             deleted = await bot.delete_messages(config.CHANNEL, ids)
 
     await query.answer(

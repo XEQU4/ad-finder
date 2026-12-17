@@ -15,7 +15,7 @@ from app.config import config
 from app.db import ads as ads_db
 from app.dispatcher import bot
 from app.scheduler.startup import scheduler
-from app.services.posts import message_link, send_ad
+from app.services.posts import message_link, send_ad_messages
 from app.utils.notify import send_to_owner, send_to_user
 from app.utils.parsing import format_dt
 
@@ -41,7 +41,7 @@ async def publish_ad(ad_id: int) -> bool:
         return False
 
     try:
-        message = await send_ad(bot, config.CHANNEL, ad)
+        messages = await send_ad_messages(bot, config.CHANNEL, ad)
     except (TelegramBadRequest, TelegramForbiddenError) as e:
         log.error(f"[publish_ad] Cannot post ad {ad_id} to the channel {config.CHANNEL}: {e}")
         retry_at = datetime.now(timezone.utc) + timedelta(minutes=PUBLISH_RETRY_MINUTES)
@@ -55,7 +55,8 @@ async def publish_ad(ad_id: int) -> bool:
         return False
 
     expires_at = datetime.now(timezone.utc) + timedelta(days=config.AD_ACTIVE_DAYS)
-    if not await ads_db.mark_published(ad_id, message.message_id, expires_at):
+    message = messages[0]
+    if not await ads_db.mark_published(ad_id, [m.message_id for m in messages], expires_at):
         return False
 
     schedule_expire(ad_id, expires_at)

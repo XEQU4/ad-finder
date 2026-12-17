@@ -26,6 +26,32 @@ log = logging.getLogger(__name__)
 
 router = Router()
 GROUP_TYPES = {ChatType.GROUP, ChatType.SUPERGROUP}
+ADMIN_STATUSES = {"creator", "administrator"}
+
+
+async def is_group_admin(bot: Bot, chat_id: int, user_id: int) -> bool:
+    """
+    Only admins may link a group. In many groups regular members can add bots too, and without this check
+    anyone could take someone else's group and fill it with posts.
+    """
+    try:
+        member = await bot.get_chat_member(chat_id, user_id)
+    except (TelegramBadRequest, TelegramForbiddenError):
+        return False
+    return member.status in ADMIN_STATUSES
+
+
+async def link_and_notify(bot: Bot, user_id: int, group_id: int, title: str | None) -> None:
+    """Link the group; if it belonged to another user, tell them it moved."""
+    previous = await get_group(group_id)
+    await link_group(user_id, group_id, title)
+    if previous and previous["owner_telegram_id"] != user_id:
+        await send_to_user(
+            bot,
+            f"Группу «{html.escape(title or str(group_id))}» привязал к себе другой администратор — "
+            "подборки теперь будет отправлять он.",
+            previous["owner_telegram_id"],
+        )
 
 
 @router.my_chat_member(ChatMemberUpdatedFilter(member_status_changed=JOIN_TRANSITION), F.chat.type.in_(GROUP_TYPES))
@@ -45,8 +71,18 @@ async def bot_added_to_group(event: ChatMemberUpdated, bot: Bot) -> None:
             )
         return
 
+    if not await is_group_admin(bot, event.chat.id, user.id):
+        me = await bot.me()
+        with contextlib.suppress(TelegramBadRequest, TelegramForbiddenError):
+            await bot.send_message(
+                event.chat.id,
+                "👋 Привязать группу к подборкам может только её администратор: "
+                f"пусть он откроет @{me.username} → «📦 Моя группа для подборок» → «📎 Выбрать группу».",
+            )
+        return
+
     await upsert_user(user.id, user.username, user.first_name)
-    await link_group(user.id, event.chat.id, event.chat.title)
+    await link_and_notify(bot, user.id, event.chat.id, event.chat.title)
     log.info(f"[bot_added_to_group] Group {event.chat.id} linked to {user.id}")
 
     await send_to_user(
@@ -126,8 +162,15 @@ async def group_chosen(message: Message, bot: Bot) -> None:
         )
         return
 
+    if not await is_group_admin(bot, shared.chat_id, user.id):
+        await message.answer(
+            "Привязать группу может только её администратор.",
+            reply_markup=ReplyKeyboardRemove(),
+        )
+        return
+
     await upsert_user(user.id, user.username, user.first_name)
-    await link_group(user.id, shared.chat_id, shared.title)
+    await link_and_notify(bot, user.id, shared.chat_id, shared.title)
     log.info(f"[group_chosen] Group {shared.chat_id} linked to {user.id}")
 
     await message.answer(

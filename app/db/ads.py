@@ -13,7 +13,7 @@ _AD_SELECT = """
     SELECT
         a.id, a.owner_telegram_id, a.category_id, c.name AS category_name,
         a.description, a.price, a.status::text AS status,
-        a.publish_at, a.expires_at, a.channel_message_id, a.created_at
+        a.publish_at, a.expires_at, a.channel_message_id, a.channel_message_ids, a.created_at
     FROM advertisements a
     JOIN categories c ON c.id = a.category_id
 """
@@ -150,18 +150,20 @@ async def cancel_scheduled_ad(ad_id: int, owner_telegram_id: int) -> bool:
     return result != "DELETE 0"
 
 
-async def mark_published(ad_id: int, channel_message_id: int, expires_at: datetime) -> bool:
+async def mark_published(ad_id: int, channel_message_ids: list[int], expires_at: datetime) -> bool:
     pool = await db.get_pool()
 
     result = await pool.execute(
         """
         UPDATE advertisements
-        SET status = 'active', channel_message_id = $2, expires_at = $3, publish_at = now()
+        SET status = 'active', channel_message_id = $2, channel_message_ids = $4, expires_at = $3,
+            publish_at = now()
         WHERE id = $1 AND status = 'scheduled';
         """,
         ad_id,
-        channel_message_id,
+        channel_message_ids[0],
         expires_at,
+        channel_message_ids,
     )
     return result != "UPDATE 0"
 

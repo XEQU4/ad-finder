@@ -63,10 +63,15 @@ async def with_retry(call: Callable[[], Awaitable[T]], attempts: int = 3) -> T:
 
 
 async def send_ad(bot: Bot, chat_id: int | str, ad: dict) -> Message:
+    """Send a post and return its first message."""
+    return (await send_ad_messages(bot, chat_id, ad))[0]
+
+
+async def send_ad_messages(bot: Bot, chat_id: int | str, ad: dict) -> list[Message]:
     """
     Send a post: an album, a single photo/video with a caption or a text message.
 
-    :return: the first sent message.
+    :return: all sent messages (several for an album).
     """
     text = format_ad_text(ad)
     media = ad.get("media") or []
@@ -75,16 +80,15 @@ async def send_ad(bot: Bot, chat_id: int | str, ad: dict) -> Message:
         album = MediaGroupBuilder(caption=text)
         for media_type, file_id in media:
             album.add(type=media_type, media=file_id)
-        messages = await with_retry(lambda: bot.send_media_group(chat_id=chat_id, media=album.build()))
-        return messages[0]
+        return await with_retry(lambda: bot.send_media_group(chat_id=chat_id, media=album.build()))
 
     if media:
         media_type, file_id = media[0]
         if media_type == "video":
-            return await with_retry(lambda: bot.send_video(chat_id=chat_id, video=file_id, caption=text))
-        return await with_retry(lambda: bot.send_photo(chat_id=chat_id, photo=file_id, caption=text))
+            return [await with_retry(lambda: bot.send_video(chat_id=chat_id, video=file_id, caption=text))]
+        return [await with_retry(lambda: bot.send_photo(chat_id=chat_id, photo=file_id, caption=text))]
 
-    return await with_retry(lambda: bot.send_message(chat_id=chat_id, text=text))
+    return [await with_retry(lambda: bot.send_message(chat_id=chat_id, text=text))]
 
 
 async def send_ads_to_group(

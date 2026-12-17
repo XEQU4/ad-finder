@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from aiogram import Bot
 from aiogram.client.session.base import BaseSession
 from aiogram.methods import EditMessageText, GetChatMember, GetMe, SendMediaGroup, SendMessage, SendPhoto, SendVideo
-from aiogram.types import Chat, ChatMemberMember, Message, User
+from aiogram.types import Chat, ChatMemberMember, ChatMemberOwner, Message, User
 
 BOT_USER = User(id=42, is_bot=True, first_name="AdFinder", username="adfinder_test_bot")
 
@@ -16,6 +16,7 @@ class FakeSession(BaseSession):
         super().__init__()
         self.requests: list = []
         self._message_id = 1000
+        self.not_admins: set[int] = set()  # users who are regular members of every group
 
     def _message(self, chat_id) -> Message:
         self._message_id += 1
@@ -34,7 +35,9 @@ class FakeSession(BaseSession):
         if isinstance(method, GetMe):
             return BOT_USER
         if isinstance(method, GetChatMember):
-            return ChatMemberMember(user=BOT_USER)
+            if method.user_id == BOT_USER.id or method.user_id in self.not_admins:
+                return ChatMemberMember(user=User(id=method.user_id, is_bot=False, first_name="U"))
+            return ChatMemberOwner(user=User(id=method.user_id, is_bot=False, first_name="U"), is_anonymous=False)
         if isinstance(method, SendMediaGroup):
             return [self._message(method.chat_id) for _ in method.media]
         if isinstance(method, (SendMessage, SendPhoto, SendVideo, EditMessageText)):

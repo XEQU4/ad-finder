@@ -47,6 +47,7 @@ CREATE TABLE IF NOT EXISTS advertisements (
     publish_at          TIMESTAMPTZ NOT NULL,
     expires_at          TIMESTAMPTZ,
     channel_message_id  BIGINT,
+    channel_message_ids BIGINT[],
     created_at          TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
@@ -88,6 +89,9 @@ CREATE INDEX IF NOT EXISTS idx_ads_active_category_price
     ON advertisements (category_id, price) WHERE status = 'active';
 CREATE INDEX IF NOT EXISTS idx_ads_owner ON advertisements (owner_telegram_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_ad_tags_tag ON ad_tags (tag_id);
+
+-- Added later: every message of a published album
+ALTER TABLE advertisements ADD COLUMN IF NOT EXISTS channel_message_ids BIGINT[];
 """
 
 

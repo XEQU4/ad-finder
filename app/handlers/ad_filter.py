@@ -37,6 +37,10 @@ router.callback_query.filter(F.message.chat.type == ChatType.PRIVATE)
 _deliveries: set[asyncio.Task] = set()
 
 
+# Users whose filtering request is being handled right now
+_running: set[int] = set()
+
+
 def _has_cooldown(user_id: int) -> bool:
     # The owner is not limited, so they can test the bot
     return user_id != config.OWNER
@@ -189,7 +193,26 @@ async def run_filter(
         min_price: int | None,
         max_price: int | None,
 ) -> None:
+    user_id = event.from_user.id
+    if user_id in _running:  # a double tap: the first press is already handling it
+        return
+    _running.add(user_id)
+    try:
+        await _run_filter(event, state, bot, min_price, max_price)
+    finally:
+        _running.discard(user_id)
+
+
+async def _run_filter(
+        event: Message | CallbackQuery,
+        state: FSMContext,
+        bot: Bot,
+        min_price: int | None,
+        max_price: int | None,
+) -> None:
     data = await state.get_data()
+    if "group_id" not in data:  # the state was already used by an earlier press
+        return
     await state.clear()
     user_id = event.from_user.id
 

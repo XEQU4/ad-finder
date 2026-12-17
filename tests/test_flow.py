@@ -264,6 +264,15 @@ def test_full_flow(tg):
         await tg.choose_group(CLIENT, GROUP_ID, "Моя лента")
         assert (await groups_db.get_user_group(CLIENT))["group_id"] == GROUP_ID
 
+        # A regular member cannot take the group: neither by choosing it nor by adding the bot again
+        tg.session.not_admins.add(SELLER)
+        await tg.choose_group(SELLER, GROUP_ID, "Моя лента")
+        assert "только её администратор" in tg.last_text_to(SELLER)
+        await tg.add_bot_to_group(SELLER, GROUP_ID, "Моя лента")
+        assert "только её администратор" in tg.last_text_to(GROUP_ID)
+        assert (await groups_db.get_group(GROUP_ID))["owner_telegram_id"] == CLIENT
+        tg.session.not_admins.clear()
+
         await tg.press(CLIENT, MenuCb(action="filter"))
         await tg.press(CLIENT, CategoryCb(flow="flt", category_id=auto))
         await tg.press(CLIENT, TagCb(flow="flt", tag_id=red, page=0))
