@@ -1,217 +1,143 @@
+"""
+Scheduled publication and expiry of posts.
+
+Jobs store only the post ID; everything else is read from the database when the job runs,
+so a post cancelled in the meantime is simply skipped.
+"""
 import contextlib
 import logging
-from datetime import datetime
-from typing import Optional, Iterable, Literal
+from datetime import datetime, timedelta, timezone
 
-from aiogram.enums import ParseMode
-from aiogram.utils.media_group import MediaGroupBuilder
-from apscheduler.jobstores.base import ConflictingIdError, JobLookupError
+from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
+from apscheduler.jobstores.base import JobLookupError
 
-from app.db.ad_media import add_ad_media_bulk
-from app.db.ads import create_ad, add_tags_to_ad, set_ad_status
-from app.db.categories import get_category
-from app.db.tags import create_tag, get_tags
-from app.scheduler.startup import scheduler
+from app.config import config
+from app.db import ads as ads_db
 from app.dispatcher import bot
+from app.scheduler.startup import scheduler
+from app.services.posts import message_link, send_ad
+from app.utils.notify import send_to_owner, send_to_user
+from app.utils.parsing import format_dt
 
 log = logging.getLogger(__name__)
 
-MediaType = Literal["photo", "video"]
+# When the channel is unavailable (bot removed, no rights), try again later
+PUBLISH_RETRY_MINUTES = 10
 
 
-async def ad_expire(
-        ad_id: int,
-        user_id: int,
-        category_name: str,
-        description: str,
-        price: int,
-        tag_names: list[str],
-        media: Iterable[tuple[str, MediaType]] | None = None,
-) -> None:
-    caption = (
-        f"{description}\n\n"
-        f"КАТЕГОРИЯ: {category_name}\n"
-        f"ЦЕНА: {price}\n"
-        f"#{' #'.join(tag_names)}"
-    )
-
-    if media:
-        media_group = MediaGroupBuilder(caption=caption)
-        for file_id, media_type in media:
-            media_group.add(type=media_type, media=file_id)
-
-        await bot.send_media_group(
-            chat_id=user_id,
-            media=media_group.build(),
-        )
-    else:
-        await bot.send_message(
-            chat_id=user_id,
-            text=caption,
-            parse_mode=ParseMode.MARKDOWN,
-        )
-
-    await bot.send_message(
-        chat_id=user_id,
-        text=(
-            "<b>🗃 Ваш пост потерял актуальность. "
-            "Он больше не участвует в фильтрации в группах других людей.</b>"
-        ),
-        parse_mode=ParseMode.HTML,
-    )
-
-    await set_ad_status(ad_id, "expired")
+def _publish_job_id(ad_id: int) -> str:
+    return f"ad_publish:{ad_id}"
 
 
-async def ad_publish(
-        user_id: int,
-        category_id: int,
-        description: str,
-        price: int,
-        expires_at: datetime,
-        tag_ids: list[int],
-        new_tag_names: list[str] | None = None,
-        media: Iterable[tuple[str, MediaType]] | None = None,
-) -> None:
-    """
-    Создает новую публикацию на канал
-
-    :param user_id:         telegram id владельца нового поста
-    :param category_id:     id категорий поста
-    :param description:     текст поста
-    :param price:           цена товара на посте
-    :param expires_at:      дата окончания активности поста
-    :param tag_ids:         id тэгов поста
-    :param new_tag_names:   названия новых тегов, созданные данным пользователем
-    :param media:           список медиа контента данного поста
-    :return:
-    """
-    # TODO: реализация постинга на канале
-
-    ad_id = await create_ad(
-        user_id,
-        category_id,
-        description,
-        price,
-        expires_at,
-    )
-
-    if media:
-        await add_ad_media_bulk(
-            ad_id,
-            media,
-        )
-
-    final_tag_ids = list(tag_ids)
-    if new_tag_names:
-        for name in new_tag_names:
-            final_tag_ids.append(await create_tag(category_id, name))
-
-    await add_tags_to_ad(
-        ad_id,
-        final_tag_ids,
-    )
-
-    category = await get_category(
-        category_id,
-    )
-    tags = await get_tags(
-        tag_ids,
-    )
-
-    data = {
-        "ad_id": ad_id,
-        "user_id": user_id,
-        "category_name": category["name"],
-        "description": description,
-        "price": price,
-        "tag_names": [tag['name'] for tag in tags],
-        "media": media,
-    }
-
-    scheduler.add_job(
-        ad_expire,
-        trigger="date",
-        run_date=expires_at,
-        id=f"ad_expire:{ad_id}",
-        name=f"ad_expire:{ad_id}",
-        kwargs=data,
-    )
-
-    log.info(f"[SCHEDULER] Apscheduler started new job - 'ad_expire:{ad_id}'!")
+def _expire_job_id(ad_id: int) -> str:
+    return f"ad_expire:{ad_id}"
 
 
-async def is_ad_publish_on_cooldown(
-        user_id: int | str,
-) -> Optional[datetime]:
-    """
-    Проверяет, существует ли уже ждущий пост.
-    Если да, возвращает время запуска, иначе None.
-    """
-    job = scheduler.get_job(f"ad_publish:{user_id}")
-
-    return job.next_run_time if job else None
-
-
-async def schedule_ad_publish(
-        publish_at: datetime,
-        user_id: int,
-        category_id: int,
-        description: str,
-        price: int,
-        expires_at: datetime,
-        tag_ids: list[int],
-        new_tag_names: list[str] | None = None,
-        media: Iterable[tuple[str, MediaType]] | None = None,
-        remove_previous: bool = False,
-) -> bool:
-    """
-    Создает задачу публикаций поста, которая сработает в определенное время
-    """
-    try:
-        if remove_previous:
-            with contextlib.suppress(JobLookupError):
-                scheduler.remove_job(f"ad_publish:{user_id}")
-
-        data = {
-            "user_id": user_id,
-            "category_id": category_id,
-            "description": description,
-            "price": price,
-            "expires_at": expires_at,
-            "tag_ids": tag_ids,
-            "new_tag_names": new_tag_names,
-            "media": media,
-        }
-
-        scheduler.add_job(
-            ad_publish,
-            trigger="date",
-            run_date=publish_at,
-            id=f"ad_publish:{user_id}",
-            name=f"ad_publish:{user_id}",
-            kwargs=data,
-        )
-
-        log.info(f"[SCHEDULER] Apscheduler started new job - 'ad_publish:{user_id}'!")
-        return True
-
-    except ConflictingIdError as e:
-        log.warning(f"[SCHEDULER] Failed to start apscheduler job with id 'ad_publish:{user_id}' (exists): {e}")
+async def publish_ad(ad_id: int) -> bool:
+    """Post a waiting ad to the channel, make it active for AD_ACTIVE_DAYS and tell the author."""
+    ad = await ads_db.get_ad(ad_id)
+    if not ad or ad["status"] != "scheduled":
+        log.info(f"[publish_ad] Ad {ad_id} is not waiting for publication, skipped")
         return False
 
-    except Exception as e:
-        log.critical(f"[SCHEDULER] Failed to start apscheduler job with id 'ad_publish:{user_id}': {e}")
-        raise
+    try:
+        message = await send_ad(bot, config.CHANNEL, ad)
+    except (TelegramBadRequest, TelegramForbiddenError) as e:
+        log.error(f"[publish_ad] Cannot post ad {ad_id} to the channel {config.CHANNEL}: {e}")
+        retry_at = datetime.now(timezone.utc) + timedelta(minutes=PUBLISH_RETRY_MINUTES)
+        schedule_publish(ad_id, retry_at)
+        await send_to_owner(
+            bot,
+            f"⚠️ Не получается опубликовать пост #{ad_id} в канал: <code>{e}</code>\n"
+            f"Проверьте, что бот — администратор канала с правом публикации. "
+            f"Следующая попытка через {PUBLISH_RETRY_MINUTES} минут.",
+        )
+        return False
+
+    expires_at = datetime.now(timezone.utc) + timedelta(days=config.AD_ACTIVE_DAYS)
+    if not await ads_db.mark_published(ad_id, message.message_id, expires_at):
+        return False
+
+    schedule_expire(ad_id, expires_at)
+    log.info(f"[publish_ad] Ad {ad_id} published, message {message.message_id}")
+
+    link = message_link(config.CHANNEL, message.message_id)
+    title = f'✅ <b>Ваш пост <a href="{link}">опубликован</a>.</b>' if link else "✅ <b>Ваш пост опубликован.</b>"
+    await send_to_user(
+        bot,
+        f"{title}\n\n"
+        f"Он участвует в подборках до {format_dt(expires_at, config.TIMEZONE)}. "
+        f"Теперь можно создать новый пост.",
+        ad["owner_telegram_id"],
+    )
+    return True
 
 
-if __name__ == "__main__":
-    date_string = "20/02/2026 10:30"
-    format_pattern = "%d/%m/%Y %H:%M"
+async def expire_ad(ad_id: int) -> None:
+    """The post stops taking part in filtering; the author is told about it."""
+    ad = await ads_db.get_ad(ad_id)
+    if not ad or not await ads_db.mark_expired(ad_id):
+        return
 
-    datetime_object = datetime.strptime(date_string, format_pattern)
-    datetime_check = datetime_object - datetime.now()
+    log.info(f"[expire_ad] Ad {ad_id} expired")
+    await send_to_user(
+        bot,
+        f"🗃 <b>Срок показа вашего поста #{ad_id} закончился.</b>\n"
+        f"Он больше не попадает в подборки других пользователей.",
+        ad["owner_telegram_id"],
+    )
 
-    print(datetime_object)
-    print(type(datetime_object))
-    print(datetime_check.days)
+
+def schedule_publish(ad_id: int, run_at: datetime) -> None:
+    scheduler.add_job(
+        publish_ad,
+        trigger="date",
+        run_date=run_at,
+        id=_publish_job_id(ad_id),
+        name=_publish_job_id(ad_id),
+        kwargs={"ad_id": ad_id},
+        replace_existing=True,
+    )
+    log.info(f"[SCHEDULER] Publication of ad {ad_id} scheduled at {run_at}")
+
+
+def schedule_expire(ad_id: int, run_at: datetime) -> None:
+    scheduler.add_job(
+        expire_ad,
+        trigger="date",
+        run_date=run_at,
+        id=_expire_job_id(ad_id),
+        name=_expire_job_id(ad_id),
+        kwargs={"ad_id": ad_id},
+        replace_existing=True,
+    )
+
+
+def cancel_jobs(ad_id: int) -> None:
+    for job_id in (_publish_job_id(ad_id), _expire_job_id(ad_id)):
+        with contextlib.suppress(JobLookupError):
+            scheduler.remove_job(job_id)
+
+
+async def restore_jobs() -> None:
+    """
+    Make sure every waiting post has a publication job and every active one has an expiry job
+    (for example, after the scheduler's Redis was cleared).
+    """
+    now = datetime.now(timezone.utc)
+    restored = 0
+
+    for ad in await ads_db.get_ads_by_status("scheduled"):
+        if not scheduler.get_job(_publish_job_id(ad["id"])):
+            schedule_publish(ad["id"], max(ad["publish_at"], now))
+            restored += 1
+
+    for ad in await ads_db.get_ads_by_status("active"):
+        if ad["expires_at"] is None or ad["expires_at"] <= now:
+            await expire_ad(ad["id"])
+        elif not scheduler.get_job(_expire_job_id(ad["id"])):
+            schedule_expire(ad["id"], ad["expires_at"])
+            restored += 1
+
+    if restored:
+        log.warning(f"[SCHEDULER] Restored {restored} missing jobs")

@@ -2,17 +2,20 @@ import asyncio
 import logging
 import sys
 
+from aiogram.types import BotCommandScopeAllPrivateChats
+
 from app.config import config
 from app.db.create_tables import create_tables
 from app.db.health import check_connection
 from app.db.pool import db
-from app.db.startup import add_default_variables
+from app.db.users import ensure_owner
 from app.dispatcher import bot, dp
 from app.handlers.connect_routers import connect_routers
 from app.logging_setup import init_logging
 from app.middlewares.logger_middlewares import LoggerMiddleware
 from app.redis.init_redis import storage
 from app.redis.redis_client import redis_client
+from app.scheduler.ad_publish import restore_jobs
 from app.scheduler.startup import scheduler, start_scheduler
 
 # Initializing the Logger
@@ -30,14 +33,15 @@ async def main() -> None:
                 raise RuntimeError("Database is not available")
 
             await create_tables()
-            await add_default_variables(config, db)
-        except BaseException as e:
+            await ensure_owner(config.OWNER)
+        except BaseException:
             log.critical("DATA BASE IS NOT CONNECTED, SO PROCESS WILL BE STOPPED!")
-            raise e
-        log.info("DATA BASE IS SUCCESSFUL CONNECTED!")
+            raise
+        log.info("DATA BASE IS SUCCESSFULLY CONNECTED!")
 
         # Skipping all accumulated updates
         await bot.delete_webhook(drop_pending_updates=True)
+        await bot.set_my_commands(config.DEFAULT_BOT_COMMANDS, scope=BotCommandScopeAllPrivateChats())
 
         # Adding middlewares
         dp.update.outer_middleware(LoggerMiddleware())
@@ -47,24 +51,23 @@ async def main() -> None:
         await connect_routers(dp)
         log.info("ALL ROUTERS ARE CONNECTED.")
 
-        # Start the scheduler
+        # Start the scheduler and make sure every post has its publication/expiry job
         await start_scheduler()
+        await restore_jobs()
 
         log.info("BOT IS STARTED!")
 
-        # Run events dispatching
-        await dp.start_polling(bot)
+        # Run events dispatching (my_chat_member is needed to link groups)
+        await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
 
     finally:
         # Cleanup: close PostgreSQL, Redis, storage, and scheduler
+        if scheduler.running:
+            scheduler.shutdown(wait=False)
         await db.disconnect()
         await storage.close()
         await redis_client.aclose()
-        if scheduler and hasattr(scheduler, "shutdown") and callable(scheduler.shutdown):
-            try:
-                scheduler.shutdown()
-            except Exception as e:
-                log.warning(f"Scheduler shutdown skipped: {e}")
+        await bot.session.close()
         log.info("✅ ALL RESOURCES CLEANED UP")
 
 

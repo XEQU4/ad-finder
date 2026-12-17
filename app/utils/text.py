@@ -1,8 +1,8 @@
+import contextlib
 import logging
 
-from aiogram.enums import ParseMode
 from aiogram.exceptions import TelegramBadRequest
-from aiogram.types import CallbackQuery, Message, InlineKeyboardMarkup, ReplyKeyboardMarkup
+from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 
 log = logging.getLogger(__name__)
 
@@ -10,19 +10,24 @@ log = logging.getLogger(__name__)
 async def edit_text(
         query_message: CallbackQuery | Message,
         text: str,
-        markup: InlineKeyboardMarkup | ReplyKeyboardMarkup,
-        handler: str
+        markup: InlineKeyboardMarkup | None = None,
+        handler: str = "",
 ) -> None:
-    if isinstance(query_message, CallbackQuery):
-        try:
-            await query_message.message.edit_text(text=text, reply_markup=markup, parse_mode=ParseMode.HTML)
-        except TelegramBadRequest as e:
-            log.warning(f"[HANDLER:{handler}] edit_text failed, fallback to answer. error={e}")
-            if e.message == "Bad Request: message to edit not found":
-                await query_message.message.answer(text=text, reply_markup=markup, parse_mode=ParseMode.HTML)
-            elif e.message == ("Bad Request: message is not modified: specified new message content and "
-                               "reply markup are exactly the same as a current content and reply markup "
-                               "of the message"):
-                await query_message.answer()
-    else:
-        await query_message.answer(text=text, reply_markup=markup, parse_mode=ParseMode.HTML)
+    """
+    Show a screen: edit the message with the pressed button, or send a new one
+    (for a text message, or when the old one can't be edited, e.g. it is a photo).
+    """
+    if isinstance(query_message, Message):
+        await query_message.answer(text=text, reply_markup=markup)
+        return
+
+    with contextlib.suppress(TelegramBadRequest):
+        await query_message.answer()
+
+    try:
+        await query_message.message.edit_text(text=text, reply_markup=markup)
+    except TelegramBadRequest as e:
+        if "message is not modified" in e.message:
+            return
+        log.debug(f"[HANDLER:{handler}] edit_text failed, sending a new message. error={e}")
+        await query_message.message.answer(text=text, reply_markup=markup)

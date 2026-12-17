@@ -1,71 +1,49 @@
+"""Pause between filtering runs of one user (FILTER_COOLDOWN_HOURS)."""
 import logging
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from aiogram.enums import ParseMode
-from apscheduler.jobstores.base import ConflictingIdError
-
+from app.config import config
 from app.dispatcher import bot
 from app.scheduler.startup import scheduler
+from app.utils.notify import send_to_user
 
 log = logging.getLogger(__name__)
 
 
-async def ad_filter_open(
-        user_id: int,
-) -> None:
-    await bot.send_message(
-        chat_id=user_id,
-        text=(
-            "<b>🔎 Вы снова можете использовать фильтрацию в свою группу.</b>"
-        ),
-        parse_mode=ParseMode.HTML,
-    )
+def _job_id(user_id: int) -> str:
+    return f"ad_filter:{user_id}"
 
 
-async def is_ad_filter_on_cooldown(
-        user_id: int,
-) -> Optional[datetime]:
-    """
-    Проверяет, может ли пользователь использовать команду для фильтрации.
-    Если закрыто, возвращает время запуска, иначе None.
-    """
-    job = scheduler.get_job(f"ad_filter:{user_id}")
+async def ad_filter_open(user_id: int) -> None:
+    await send_to_user(bot, "<b>🔎 Вы снова можете отправить подборку объявлений в свою группу.</b>", user_id)
 
+
+def filter_cooldown_until(user_id: int) -> Optional[datetime]:
+    """When the user can filter again, or None if they can do it now."""
+    job = scheduler.get_job(_job_id(user_id))
     return job.next_run_time if job else None
 
 
-async def schedule_ad_filter(
-        user_id: int,
-        cooldown_hours: int = 24,
-) -> bool:
-    """
-    Закрывает и создает задачу разрешения фильтраций, которая сработает в определенное время
-    """
-    try:
-        run_date = datetime.now() + timedelta(hours=cooldown_hours)
+def start_filter_cooldown(user_id: int) -> datetime:
+    run_at = datetime.now(timezone.utc) + timedelta(hours=config.FILTER_COOLDOWN_HOURS)
 
-        data = {
-            "user_id": user_id,
-        }
+    scheduler.add_job(
+        ad_filter_open,
+        trigger="date",
+        run_date=run_at,
+        id=_job_id(user_id),
+        name=_job_id(user_id),
+        kwargs={"user_id": user_id},
+        replace_existing=True,
+    )
 
-        scheduler.add_job(
-            ad_filter_open,
-            trigger="date",
-            run_date=run_date,
-            id=f"ad_filter:{user_id}",
-            name=f"ad_filter:{user_id}",
-            kwargs=data,
-            replace_existing=True,
-        )
+    log.info(f"[SCHEDULER] Filtering cooldown for {user_id} until {run_at}")
+    return run_at
 
-        log.info(f"[SCHEDULER] Apscheduler started new job - 'ad_filter:{user_id}'!")
-        return True
 
-    except ConflictingIdError as e:
-        log.warning(f"[SCHEDULER] Failed to start apscheduler job with id 'ad_filter:{user_id}' (exists): {e}")
-        return False
-
-    except Exception as e:
-        log.critical(f"[SCHEDULER] Failed to start apscheduler job with id 'ad_filter:{user_id}': {e}")
-        raise
+def reset_filter_cooldown(user_id: int) -> None:
+    """Give the run back, e.g. when nothing could be delivered to the group."""
+    job = scheduler.get_job(_job_id(user_id))
+    if job:
+        job.remove()

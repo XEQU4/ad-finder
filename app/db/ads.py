@@ -1,313 +1,240 @@
 import logging
 from datetime import datetime
-from typing import Optional
+from typing import Literal, Optional
 
 from app.db.pool import db
+from app.db.tags import get_or_create_tags
 
 log = logging.getLogger(__name__)
 
+MediaType = Literal["photo", "video"]
 
-async def create_ad(
+_AD_SELECT = """
+    SELECT
+        a.id, a.owner_telegram_id, a.category_id, c.name AS category_name,
+        a.description, a.price, a.status::text AS status,
+        a.publish_at, a.expires_at, a.channel_message_id, a.created_at
+    FROM advertisements a
+    JOIN categories c ON c.id = a.category_id
+"""
+
+
+async def create_scheduled_ad(
         owner_telegram_id: int,
         category_id: int,
-        description: Optional[str],
+        description: str,
         price: int,
-        expires_at: datetime,
+        publish_at: datetime,
+        tag_ids: list[int],
+        new_tag_names: list[str],
+        media: list[tuple[MediaType, str]],
 ) -> int:
     """
-    Используется при созданий постов от пользователей
+    Save a post waiting for publication together with its media and tags, in one transaction.
 
-    Используется таблица - advertisements
+    New tags are created only here, so tags of a cancelled draft don't pile up in the category.
 
-    :param owner_telegram_id:   telegram id владельца нового поста
-    :param category_id:         id категорий из базы данных
-    :param description:         текст поста
-    :param price:               цена товара в посте
-    :param expires_at:          до какого числа будет активен пост
-    :return:                    id поста в базе данных | Exception
+    :raises asyncpg.UniqueViolationError: the user already has a post waiting for publication.
+    :return: ID of the post.
     """
-    log.debug(
-        "[DB] Creating ad: owner_telegram_id=%s, category_id=%s, price=%s, expires_at=%s",
-        owner_telegram_id,
-        category_id,
-        price,
-        expires_at,
-    )
-
-    pool = await db.get_pool()
-
-    row = await pool.fetchrow(
-        """
-        INSERT INTO advertisements (
-            owner_telegram_id,
-            category_id,
-            description,
-            price,
-            currency,
-            status,
-            expires_at
-        )
-        VALUES (
-            $1, 
-            $2,
-            $3, 
-            $4, 
-            'RUB',
-            'active',
-            $5
-        )
-        RETURNING id;
-        """,
-        owner_telegram_id,
-        category_id,
-        description,
-        price,
-        expires_at,
-    )
-
-    if not row:
-        log.error(
-            "[DB] Failed to create ad: owner_telegram_id=%s, category_id=%s",
-            owner_telegram_id,
-            category_id,
-        )
-
-        raise RuntimeError("Failed to create ad")
-
-    log.info(
-        "[DB] Ad created: ad_id=%s, owner_telegram_id=%s",
-        row["id"],
-        owner_telegram_id,
-    )
-
-    return int(row["id"])
-
-
-async def add_tags_to_ad(
-        ad_id: int,
-        tag_ids: list[int]
-) -> None:
-    """
-    Используется для добавления тегов определенному объявлению,
-    которые есть в таблице tags
-
-    Используется таблицы Many-to-many - ad_tags
-
-    :param ad_id:       id объявления из базы данных
-    :param tag_ids:     id тегов из таблицы tags
-    """
-    log.debug(
-        "[DB] Adding tags to ad: ad_id=%s, tags=%s",
-        ad_id,
-        tag_ids,
-    )
-
     pool = await db.get_pool()
 
     async with pool.acquire() as conn:
-        for tag_id in tag_ids:
-            await conn.execute(
+        async with conn.transaction():
+            ad_id = await conn.fetchval(
                 """
-                INSERT INTO ad_tags (
-                    ad_id,
-                    tag_id
-                )
-                VALUES (
-                    $1, 
-                    $2
-                )
-                ON CONFLICT DO NOTHING;
+                INSERT INTO advertisements (owner_telegram_id, category_id, description, price, publish_at)
+                VALUES ($1, $2, $3, $4, $5)
+                RETURNING id;
                 """,
-                ad_id,
-                tag_id,
+                owner_telegram_id,
+                category_id,
+                description,
+                price,
+                publish_at,
             )
 
-    log.info(
-        "[DB] Tags added to ad: ad_id=%s, count=%s",
-        ad_id,
-        len(tag_ids),
-    )
+            all_tag_ids = list(dict.fromkeys(
+                tag_ids + await get_or_create_tags(conn, category_id, new_tag_names, owner_telegram_id)
+            ))
+            await conn.executemany(
+                "INSERT INTO ad_tags (ad_id, tag_id) VALUES ($1, $2) ON CONFLICT DO NOTHING;",
+                [(ad_id, tag_id) for tag_id in all_tag_ids],
+            )
+
+            await conn.executemany(
+                "INSERT INTO ad_media (ad_id, position, file_id, media_type) VALUES ($1, $2, $3, $4);",
+                [(ad_id, position, file_id, media_type) for position, (media_type, file_id) in enumerate(media)],
+            )
+
+    log.info("[DB] Scheduled ad created: ad_id=%s, owner=%s, publish_at=%s", ad_id, owner_telegram_id, publish_at)
+    return int(ad_id)
 
 
-async def set_ad_status(
-        ad_id: int,
-        status: str
-) -> None:
+async def get_ad(ad_id: int) -> Optional[dict]:
     """
-    Используется для изменения статуса поста в базе данных active | expired
-
-    Используется таблица - advertisements
-
-    :param ad_id:       id объявления из базы данных
-    :param status:      active | expired
+    Post with its category name, tag names and media list:
+        {..., "tags": ["красное", ...], "media": [("photo", file_id), ...]}
     """
-    log.debug(
-        "[DB] Updating ad status: ad_id=%s, status=%s",
-        ad_id,
-        status,
-    )
-
     pool = await db.get_pool()
 
-    await pool.execute(
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(_AD_SELECT + " WHERE a.id = $1;", ad_id)
+        if not row:
+            return None
+
+        tags = await conn.fetch(
+            """
+            SELECT t.name FROM ad_tags at
+            JOIN tags t ON t.id = at.tag_id
+            WHERE at.ad_id = $1
+            ORDER BY t.name;
+            """,
+            ad_id,
+        )
+        media = await conn.fetch(
+            "SELECT media_type, file_id FROM ad_media WHERE ad_id = $1 ORDER BY position;",
+            ad_id,
+        )
+
+    ad = dict(row)
+    ad["tags"] = [r["name"] for r in tags]
+    ad["media"] = [(r["media_type"], r["file_id"]) for r in media]
+    return ad
+
+
+async def get_scheduled_ad(owner_telegram_id: int) -> Optional[dict]:
+    pool = await db.get_pool()
+
+    row = await pool.fetchrow(
+        _AD_SELECT + " WHERE a.owner_telegram_id = $1 AND a.status = 'scheduled';",
+        owner_telegram_id,
+    )
+    return dict(row) if row else None
+
+
+async def get_user_ads(owner_telegram_id: int, limit: int = 10) -> list[dict]:
+    """Waiting and active posts of the user, newest first."""
+    pool = await db.get_pool()
+
+    rows = await pool.fetch(
+        _AD_SELECT + """
+        WHERE a.owner_telegram_id = $1 AND a.status IN ('scheduled', 'active')
+        ORDER BY a.publish_at DESC
+        LIMIT $2;
+        """,
+        owner_telegram_id,
+        limit,
+    )
+    return [dict(r) for r in rows]
+
+
+async def get_ads_by_status(status: str) -> list[dict]:
+    pool = await db.get_pool()
+
+    rows = await pool.fetch(_AD_SELECT + " WHERE a.status = $1::ad_status;", status)
+    return [dict(r) for r in rows]
+
+
+async def cancel_scheduled_ad(ad_id: int, owner_telegram_id: int) -> bool:
+    """Delete a post that is still waiting for publication."""
+    pool = await db.get_pool()
+
+    result = await pool.execute(
+        "DELETE FROM advertisements WHERE id = $1 AND owner_telegram_id = $2 AND status = 'scheduled';",
+        ad_id,
+        owner_telegram_id,
+    )
+
+    log.info("[DB] Scheduled ad cancelled: ad_id=%s, success=%s", ad_id, result != "DELETE 0")
+    return result != "DELETE 0"
+
+
+async def mark_published(ad_id: int, channel_message_id: int, expires_at: datetime) -> bool:
+    pool = await db.get_pool()
+
+    result = await pool.execute(
         """
         UPDATE advertisements
-        SET status = $2
-        WHERE id = $1;
+        SET status = 'active', channel_message_id = $2, expires_at = $3, publish_at = now()
+        WHERE id = $1 AND status = 'scheduled';
         """,
         ad_id,
-        status,
+        channel_message_id,
+        expires_at,
     )
-
-    log.info(
-        "[DB] Ad status updated: ad_id=%s, status=%s",
-        ad_id,
-        status,
-    )
+    return result != "UPDATE 0"
 
 
-async def expire_ads() -> int:
+async def mark_expired(ad_id: int, owner_telegram_id: int | None = None) -> bool:
     """
-    Используется для изменения статуса поста в базе данных с active на expired,
-    а именно те посты, у которых прошел срок активности. Нужно использовать
-    в скедулере
+    Stop showing an active post in filtering.
 
-    :return:    количество просроченных постов
+    :param owner_telegram_id: when given, only the owner's post is changed.
     """
     pool = await db.get_pool()
 
     result = await pool.execute(
         """
         UPDATE advertisements
-        SET status = 'expired'
-        WHERE status = 'active' AND expires_at < now();
-        """
-    )
-
-    expired_count = int(result.split()[-1])
-
-    log.info("[DB] Expired ads: %s", expired_count)
-
-    return expired_count
-
-
-async def get_ad(
-        ad_id: int
-) -> Optional[dict]:
-    """
-    Возвращает все данные поста из базы данных по его id
-
-    :param ad_id:   id поста в базе данных
-    :return:        словарь данных
-    """
-    log.debug(
-        "[DB] Fetching ad: ad_id=%s",
-        ad_id,
-    )
-
-    pool = await db.get_pool()
-
-    row = await pool.fetchrow(
-        """
-        SELECT *
-        FROM advertisements
-        WHERE id = $1;
+        SET status = 'expired', expires_at = LEAST(expires_at, now())
+        WHERE id = $1 AND status = 'active' AND ($2::bigint IS NULL OR owner_telegram_id = $2);
         """,
         ad_id,
+        owner_telegram_id,
     )
-
-    if row:
-        log.debug("[DB] Ad found: ad_id=%s", ad_id)
-    else:
-        log.debug("[DB] Ad not found: ad_id=%s", ad_id)
-
-    return dict(row) if row else None
+    return result != "UPDATE 0"
 
 
-async def get_ads_for_group(
+async def find_ads_for_group(
         group_id: int,
-        min_price: int | None = None,
-        max_price: int | None = None,
-        limit: int = 20,
-) -> list[dict]:
+        category_id: int,
+        tag_ids: list[int],
+        min_price: int | None,
+        max_price: int | None,
+        limit: int,
+) -> list[int]:
     """
-    Возвращает отфильтрованный, готовый к использованию список постов
-    для отправки в группу пользователя по выбранным его фильтрам
+    IDs of active posts of the category that have ALL the chosen tags, fit the price range
+    and were not sent to this group before. Newest first.
+    """
+    pool = await db.get_pool()
 
-    :param group_id:    telegram chat id группы
-    :param min_price:   минимальная цена товара в постах
-    :param max_price:   максимальная цена товара в постах
-    :param limit:       максимальное количество постов для возвращения
-    :return:            список со словарями, содержащие данные постов
-    """
-    log.debug(
-        "[DB] Fetching ads for group: group_id=%s, min_price=%s, max_price=%s, limit=%s",
+    rows = await pool.fetch(
+        """
+        SELECT a.id
+        FROM advertisements a
+        WHERE a.status = 'active'
+          AND a.expires_at > now()
+          AND a.category_id = $2
+          AND ($4::bigint IS NULL OR a.price >= $4)
+          AND ($5::bigint IS NULL OR a.price <= $5)
+          AND (
+                SELECT count(*) FROM ad_tags at
+                WHERE at.ad_id = a.id AND at.tag_id = ANY($3::int[])
+              ) = cardinality($3::int[])
+          AND NOT EXISTS (
+                SELECT 1 FROM group_sent_ads s
+                WHERE s.group_id = $1 AND s.ad_id = a.id
+              )
+        ORDER BY a.publish_at DESC
+        LIMIT $6;
+        """,
         group_id,
+        category_id,
+        tag_ids,
         min_price,
         max_price,
         limit,
     )
+    return [r["id"] for r in rows]
 
+
+async def mark_sent(group_id: int, ad_id: int) -> None:
     pool = await db.get_pool()
 
-    sql = """
-        SELECT
-            a.id,
-            a.title,
-            a.description,
-            a.price,
-            a.currency,
-            a.created_at
-        FROM advertisements a
-        
-        JOIN group_filters gf
-            ON gf.group_id = $1
-           AND gf.category_id = a.category_id
-        
-        WHERE a.status = 'active'
-          AND ($2::int IS NULL OR a.price >= $2)
-          AND ($3::int IS NULL OR a.price <= $3)
-        
-          AND (
-                -- у группы нет тегов
-                NOT EXISTS (
-                    SELECT 1
-                    FROM group_filters gf2
-                    WHERE gf2.group_id = $1
-                      AND gf2.category_id = a.category_id
-                      AND gf2.tag_id IS NOT NULL
-                )
-        
-                OR
-        
-                -- есть хотя бы один общий тег
-                EXISTS (
-                    SELECT 1
-                    FROM ad_tags at
-                    JOIN group_filters gf3
-                      ON gf3.tag_id = at.tag_id
-                    WHERE at.ad_id = a.id
-                      AND gf3.group_id = $1
-                )
-          )
-        
-        ORDER BY a.created_at DESC
-        LIMIT $4;
-    """
-
-    async with pool.acquire() as conn:
-        rows = await conn.fetch(
-            sql,
-            group_id,
-            min_price,
-            max_price,
-            limit,
-        )
-
-    log.info(
-        "[DB] Ads fetched for group: group_id=%s, count=%s",
+    await pool.execute(
+        "INSERT INTO group_sent_ads (group_id, ad_id) VALUES ($1, $2) ON CONFLICT DO NOTHING;",
         group_id,
-        len(rows),
+        ad_id,
     )
-
-    return [dict(r) for r in rows]

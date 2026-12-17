@@ -14,11 +14,12 @@ def cleanup_old_logs_by_filename(logs_dir="logs", days=30):
     for file in logs_path.glob("*.log"):
         try:
             parts = file.name.split("-")
-            if len(parts) < 2:
+            # Current files (app.log, error.log) have no date
+            if len(parts) < 4:
                 continue
 
             date_str = "-".join(parts[1:])[:-4]
-            file_date = datetime.strptime(date_str, "%Y-%m-%d")
+            file_date = datetime.strptime(date_str, "%Y-%m-%d").replace(tzinfo=timezone.utc)
 
             if file_date < cutoff_date:
                 file.unlink()

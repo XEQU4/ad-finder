@@ -1,16 +1,37 @@
 [project]
-name = "adfinder"
-version = "0.1.0"
-description = "Add your description here"
+name = "ad-finder"
+version = "1.0.0"
+description = "Telegram bot for a classified ads channel: posts by category and tags, filtered selections to the user's own group"
+readme = "README.md"
+license = "MIT"
 requires-python = ">=3.13"
 dependencies = [
-    "aiogram>=3.24.0",
-    "apscheduler>=3.11.2",
+    "aiogram>=3.22.0",
+    "apscheduler>=3.11.0,<4",
     "apscheduler-di>=0.1.0",
-    "asyncpg>=0.31.0",
+    "asyncpg>=0.30.0",
     "colorama>=0.4.6",
-    "dotenv>=0.9.9",
-    "pytz>=2025.2",
-    "redis>=7.1.0",
+    "python-dotenv>=1.1.0",
+    "redis>=6.4.0",
     "six>=1.17.0",
+    "tzdata>=2025.2",
 ]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.4.0",
+    "ruff>=0.12.0",
+]
+
+[tool.ruff]
+line-length = 120
+target-version = "py313"
+exclude = ["logs"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B"]
+ignore = ["E501"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

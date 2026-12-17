@@ -17,7 +17,7 @@ class IsOwner(Filter):
 
 
 class IsUser(Filter):
-    """Checking if a user is an owner."""
+    """Checking if a user is not the owner."""
 
     def __init__(self) -> None:
         pass
