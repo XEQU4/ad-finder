@@ -13,6 +13,22 @@ A Telegram bot for a classified ads channel. Users publish posts to a shared cha
 
 Built as a commissioned project on aiogram 3 with PostgreSQL, Redis and APScheduler.
 
+## Screenshots
+
+<p align="center">
+  <img src="docs/screenshots/01-menu.jpg" width="32%" alt="Main menu">
+  <img src="docs/screenshots/02-post-preview.jpg" width="32%" alt="Post preview">
+  <img src="docs/screenshots/03-channel-post.jpg" width="32%" alt="Post in the channel">
+</p>
+<p align="center"><sub>Main menu · post preview · the post in the channel</sub></p>
+
+<p align="center">
+  <img src="docs/screenshots/04-my-posts.jpg" width="32%" alt="My posts">
+  <img src="docs/screenshots/05-filter-tags.jpg" width="32%" alt="Choosing tags for a selection">
+  <img src="docs/screenshots/07-group-selection.jpg" width="32%" alt="Selection delivered to a group">
+</p>
+<p align="center"><sub>My posts · choosing tags for a selection · the selection in the client's group</sub></p>
+
 ## How it works
 
 ```mermaid

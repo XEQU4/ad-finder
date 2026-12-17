@@ -13,6 +13,22 @@ Telegram-бот для канала объявлений. Пользовател
 
 Сделан на заказ: aiogram 3, PostgreSQL, Redis и APScheduler.
 
+## Скриншоты
+
+<p align="center">
+  <img src="docs/screenshots/01-menu.jpg" width="32%" alt="Main menu">
+  <img src="docs/screenshots/02-post-preview.jpg" width="32%" alt="Post preview">
+  <img src="docs/screenshots/03-channel-post.jpg" width="32%" alt="Post in the channel">
+</p>
+<p align="center"><sub>Главное меню · предпросмотр поста · пост в канале</sub></p>
+
+<p align="center">
+  <img src="docs/screenshots/04-my-posts.jpg" width="32%" alt="My posts">
+  <img src="docs/screenshots/05-filter-tags.jpg" width="32%" alt="Choosing tags for a selection">
+  <img src="docs/screenshots/07-group-selection.jpg" width="32%" alt="Selection delivered to a group">
+</p>
+<p align="center"><sub>Мои посты · выбор тегов для подборки · подборка в группе клиента</sub></p>
+
 ## Как это работает
 
 ```mermaid
