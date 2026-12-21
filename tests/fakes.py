@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from aiogram import Bot
 from aiogram.client.session.base import BaseSession
 from aiogram.methods import EditMessageText, GetChatMember, GetMe, SendMediaGroup, SendMessage, SendPhoto, SendVideo
-from aiogram.types import Chat, ChatMemberMember, ChatMemberOwner, Message, User
+from aiogram.types import Chat, ChatMemberLeft, ChatMemberMember, ChatMemberOwner, Message, User
 
 BOT_USER = User(id=42, is_bot=True, first_name="AdFinder", username="adfinder_test_bot")
 
@@ -17,6 +17,7 @@ class FakeSession(BaseSession):
         self.requests: list = []
         self._message_id = 1000
         self.not_admins: set[int] = set()  # users who are regular members of every group
+        self.bot_gone: set[int] = set()  # groups the bot was removed from
 
     def _message(self, chat_id) -> Message:
         self._message_id += 1
@@ -35,7 +36,11 @@ class FakeSession(BaseSession):
         if isinstance(method, GetMe):
             return BOT_USER
         if isinstance(method, GetChatMember):
-            if method.user_id == BOT_USER.id or method.user_id in self.not_admins:
+            if method.user_id == BOT_USER.id and method.chat_id in self.bot_gone:
+                return ChatMemberLeft(user=BOT_USER)
+            if method.user_id == BOT_USER.id:  # the bot is an admin of every group
+                return ChatMemberOwner(user=BOT_USER, is_anonymous=False)
+            if method.user_id in self.not_admins:
                 return ChatMemberMember(user=User(id=method.user_id, is_bot=False, first_name="U"))
             return ChatMemberOwner(user=User(id=method.user_id, is_bot=False, first_name="U"), is_anonymous=False)
         if isinstance(method, SendMediaGroup):
@@ -89,6 +94,9 @@ class FakeRedis:
         for key in keys:
             self.lists.pop(key, None)
             self.keys.pop(key, None)
+
+    async def get(self, key):
+        return self.keys.get(key)
 
     async def set(self, key, value, ex=None, nx=False):
         if nx and key in self.keys:

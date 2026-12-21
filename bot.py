@@ -12,11 +12,15 @@ from app.db.users import ensure_owner
 from app.dispatcher import bot, dp
 from app.handlers.connect_routers import connect_routers
 from app.logging_setup import init_logging
+from app.middlewares.group_seen import GroupSeenMiddleware
 from app.middlewares.logger_middlewares import LoggerMiddleware
 from app.redis.init_redis import storage
 from app.redis.redis_client import redis_client
 from app.scheduler.ad_publish import restore_jobs
 from app.scheduler.startup import scheduler, start_scheduler
+from app.services.auto_delivery import restore_deliveries
+from app.services.payments import restore_payments
+from app.services.roles import seed_admins
 
 # Initializing the Logger
 init_logging()
@@ -34,17 +38,19 @@ async def main() -> None:
 
             await create_tables()
             await ensure_owner(config.OWNER)
+            await seed_admins()
         except BaseException:
             log.critical("DATA BASE IS NOT CONNECTED, SO PROCESS WILL BE STOPPED!")
             raise
         log.info("DATA BASE IS SUCCESSFULLY CONNECTED!")
 
-        # Skipping all accumulated updates
-        await bot.delete_webhook(drop_pending_updates=True)
+        # Updates accumulated while the bot was down are handled too: there may be payments among them
+        await bot.delete_webhook()
         await bot.set_my_commands(config.DEFAULT_BOT_COMMANDS, scope=BotCommandScopeAllPrivateChats())
 
         # Adding middlewares
         dp.update.outer_middleware(LoggerMiddleware())
+        dp.message.outer_middleware(GroupSeenMiddleware())
         log.info("ALL MIDDLEWARES ARE CONNECTED.")
 
         # Connecting routers to the dispatcher
@@ -54,6 +60,8 @@ async def main() -> None:
         # Start the scheduler and make sure every post has its publication/expiry job
         await start_scheduler()
         await restore_jobs()
+        await restore_payments(bot)
+        await restore_deliveries(bot)
 
         log.info("BOT IS STARTED!")
 

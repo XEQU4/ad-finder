@@ -33,6 +33,8 @@ def format_ad_text(ad: dict) -> str:
         f"💰 <b>Цена:</b> {format_price(ad['price'])}\n"
         f"📂 <b>Категория:</b> {html.escape(ad['category_name'])}"
     )
+    if ad.get("contact"):
+        text += f"\n📞 <b>Связь:</b> {html.escape(ad['contact'])}"
     if hashtags:
         text += f"\n\n{hashtags}"
     return text

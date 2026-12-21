@@ -1,5 +1,6 @@
 from typing import Union
 
+from aiogram import Bot
 from aiogram.filters import Filter
 from aiogram.types import Message
 
@@ -24,8 +25,12 @@ class Command(Filter):
         else:
             self.commands: list[str] = [prefix + command for command in commands]
 
-    async def __call__(self, message: Message) -> bool:
+    async def __call__(self, message: Message, bot: Bot) -> bool:
         try:
-            return message.text.split()[0] in self.commands
+            command, _, mention = message.text.split()[0].partition("@")
         except (AttributeError, IndexError):
             return False
+        if command not in self.commands:
+            return False
+        # In groups a command can be addressed to one bot: "/addgroup@AdFinderBot"
+        return not mention or mention.lower() == (await bot.me()).username.lower()

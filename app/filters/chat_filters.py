@@ -1,26 +1,16 @@
-from typing import Union
-
 from aiogram.filters import Filter
 from aiogram.types import CallbackQuery, Message
 
-from app.config import config
+from app.services.roles import is_admin, is_owner
 
 
 class IsOwner(Filter):
-    """Checking if a user is an owner."""
-
-    def __init__(self) -> None:
-        pass
-
-    async def __call__(self, query_or_message: Union[Message, CallbackQuery]) -> bool:
-        return query_or_message.from_user.id == config.OWNER
+    async def __call__(self, event: Message | CallbackQuery) -> bool:
+        return is_owner(event.from_user.id)
 
 
-class IsUser(Filter):
-    """Checking if a user is not the owner."""
+class IsAdmin(Filter):
+    """The owner and the admins."""
 
-    def __init__(self) -> None:
-        pass
-
-    async def __call__(self, query_or_message: Union[Message, CallbackQuery]) -> bool:
-        return query_or_message.from_user.id != config.OWNER
+    async def __call__(self, event: Message | CallbackQuery) -> bool:
+        return await is_admin(event.from_user.id)

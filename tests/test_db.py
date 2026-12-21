@@ -6,10 +6,9 @@ import asyncio
 import os
 from datetime import datetime, timedelta, timezone
 
-import asyncpg
 import pytest
 
-from app.db import ads, categories, groups, tags as tags_db, users
+from app.db import ads, categories, filters, groups, tags as tags_db, users
 from app.db.create_tables import create_tables
 from app.db.pool import db
 
@@ -72,29 +71,35 @@ def test_categories_and_owner():
     run(scenario)
 
 
-def test_one_waiting_post_per_user_and_cancel():
+def test_many_waiting_posts_and_cancel():
     async def scenario():
         auto = await categories.create_category("Авто")
         ad_id = await _post(10, auto, 1000, new_tags=["красное", "седан"], media=[("photo", "p1"), ("video", "v1")])
-
-        with pytest.raises(asyncpg.UniqueViolationError):
-            await _post(10, auto, 2000, new_tags=["красное"])
+        second = await _post(10, auto, 2000, new_tags=["красное"])  # no limit on waiting posts
 
         ad = await ads.get_ad(ad_id)
         assert ad["status"] == "scheduled"
         assert ad["tags"] == ["красное", "седан"]
         assert ad["media"] == [("photo", "p1"), ("video", "v1")]
-        assert (await ads.get_scheduled_ad(10))["id"] == ad_id
+        assert await ads.count_scheduled_ads(10) == 2
+        assert [a["id"] for a in await ads.get_scheduled_ads(10, 1, 5)] == [second]
 
-        assert not await ads.cancel_scheduled_ad(ad_id, 999)  # someone else's post
+        later = NOW + timedelta(hours=5)
+        assert not await ads.reschedule_ad(ad_id, 999, later)  # someone else's post
+        assert await ads.reschedule_ad(ad_id, 10, later)
+        assert [a["id"] for a in await ads.get_scheduled_ads(10)] == [second, ad_id]
+
+        assert not await ads.cancel_scheduled_ad(ad_id, 999)
         assert await ads.cancel_scheduled_ad(ad_id, 10)
         assert await ads.get_ad(ad_id) is None
 
-        # Once the waiting post is gone, a new one can be created
-        new_id = await _post(10, auto, 2000, new_tags=["красное"])
-        await _publish(new_id)
-        assert not await ads.cancel_scheduled_ad(new_id, 10)  # already published
-        await _post(10, auto, 3000, new_tags=["красное"])  # a published post does not block a new one
+        await _publish(second)
+        assert not await ads.cancel_scheduled_ad(second, 10)  # already published
+        assert not await ads.reschedule_ad(second, 10, later)
+
+        await _post(10, auto, 1, new_tags=["красное"])
+        with pytest.raises(ads.TooManyWaitingPosts):
+            await ads.create_scheduled_ad(10, auto, "Продаю машину", 1, NOW, [], [], [], max_waiting=1)
 
     run(scenario)
 
@@ -141,19 +146,38 @@ def test_filtering_by_tags_price_and_sent_posts():
     run(scenario)
 
 
-def test_user_group_is_replaced_and_migrated():
+def test_groups_filters_and_migration():
     async def scenario():
+        auto = await categories.create_category("Авто")
         await users.upsert_user(7, "u", "U")
-        await groups.link_group(7, -1001, "Первая")
-        await groups.link_group(7, -1002, "Вторая")  # one group per user
+        await users.upsert_user(8, "v", "V")
+        assert await groups.link_group(7, -1001, "Первая") is None
+        await groups.link_group(7, -1002, "Вторая")  # many groups per user
+        assert [g["group_id"] for g in await groups.get_user_groups(7)] == [-1002, -1001]  # by title
 
-        assert (await groups.get_user_group(7))["group_id"] == -1002
-        assert await groups.get_group(-1001) is None
+        await filters.save_filter(7, None, auto, [], None, 100)
+        await filters.save_filter(7, None, auto, [], None, 200)  # replaces the common filter
+        await filters.save_filter(7, -1002, auto, [], 50, None)
+        assert (await filters.get_effective_filter(7, -1001))["max_price"] == 200
+        assert (await filters.get_effective_filter(7, -1002))["min_price"] == 50
+        assert await filters.get_own_filter_group_ids(7) == {-1002}
 
+        await groups.remember_bot_group(-1002, "Вторая", 7)
+        await groups.remember_bot_group(-1003, "Вторая", None)  # the new supergroup was seen first
         await groups.migrate_group(-1002, -1003)
-        assert (await groups.get_user_group(7))["group_id"] == -1003
+        assert (await groups.get_group(-1003))["owner_telegram_id"] == 7
+        assert (await filters.get_filter(7, -1003))["min_price"] == 50
 
-        assert await groups.unlink_group(-1003)
-        assert await groups.get_user_group(7) is None
+        # Another admin takes the group: the old owner is returned, their filter for it is dropped
+        assert await groups.link_group(8, -1003, "Вторая") == 7
+        assert await filters.get_filter(7, -1003) is None
+        assert [g["group_id"] for g in await groups.get_user_groups(8)] == [-1003]
+
+        assert not await groups.unlink_group(-1001, 8)  # not theirs
+        assert await groups.unlink_group(-1001, 7)
+        assert await groups.get_user_groups(7) == []
+
+        await groups.remember_bot_group(-2001, "Новая", 7)
+        assert [g["group_id"] for g in await groups.get_unlinked_bot_groups()] == [-2001]
 
     run(scenario)

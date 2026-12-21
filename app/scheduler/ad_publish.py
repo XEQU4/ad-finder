@@ -15,6 +15,7 @@ from app.config import config
 from app.db import ads as ads_db
 from app.dispatcher import bot
 from app.scheduler.startup import scheduler
+from app.services.auto_delivery import start_delivery
 from app.services.posts import message_link, send_ad_messages
 from app.utils.notify import send_to_owner, send_to_user
 from app.utils.parsing import format_dt
@@ -34,7 +35,7 @@ def _expire_job_id(ad_id: int) -> str:
 
 
 async def publish_ad(ad_id: int) -> bool:
-    """Post a waiting ad to the channel, make it active for AD_ACTIVE_DAYS and tell the author."""
+    """Post a waiting ad to the channel, make it active for the chosen period and tell the author."""
     ad = await ads_db.get_ad(ad_id)
     if not ad or ad["status"] != "scheduled":
         log.info(f"[publish_ad] Ad {ad_id} is not waiting for publication, skipped")
@@ -49,18 +50,22 @@ async def publish_ad(ad_id: int) -> bool:
         await send_to_owner(
             bot,
             f"⚠️ Не получается опубликовать пост #{ad_id} в канал: <code>{e}</code>\n"
-            f"Проверьте, что бот — администратор канала с правом публикации. "
+            f"Проверьте, что бот администратор канала с правом публикации. "
             f"Следующая попытка через {PUBLISH_RETRY_MINUTES} минут.",
         )
         return False
 
-    expires_at = datetime.now(timezone.utc) + timedelta(days=config.AD_ACTIVE_DAYS)
+    expires_at = datetime.now(timezone.utc) + timedelta(days=ad["active_days"] or config.AD_ACTIVE_DAYS)
     message = messages[0]
     if not await ads_db.mark_published(ad_id, [m.message_id for m in messages], expires_at):
+        # The author deleted the post while it was being sent
+        with contextlib.suppress(TelegramBadRequest, TelegramForbiddenError):
+            await bot.delete_messages(config.CHANNEL, [m.message_id for m in messages])
         return False
 
     schedule_expire(ad_id, expires_at)
     log.info(f"[publish_ad] Ad {ad_id} published, message {message.message_id}")
+    start_delivery(bot, ad_id)
 
     link = message_link(config.CHANNEL, message.message_id)
     title = f'✅ <b>Ваш пост <a href="{link}">опубликован</a>.</b>' if link else "✅ <b>Ваш пост опубликован.</b>"

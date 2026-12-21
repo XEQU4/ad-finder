@@ -37,39 +37,54 @@ flowchart LR
     B -- "at the chosen time" --> C[(Channel feed)]
     O[Owner] -- "categories" --> B
     K[Client] -- "category, tags,<br>price range" --> B
-    B -- "up to 20 matching posts" --> G[Client's group]
+    B -- "up to 20 matching posts,<br>then every new one" --> G[Client's group]
 ```
 
 ### Publishing a post
 
-1. **Category** — chosen from the ones the owner created.
-2. **Photos and videos** — up to 10, an album is fine; a post can also have none.
-3. **Text** of the post.
-4. **Price** in rubles — used by the price filter.
-5. **Tags** — at least 1 and at most 10. Pick existing tags of the category or add your own (up to 5 new ones). Tags become hashtags in the post.
-6. **Publication time** — right away, in an hour, tomorrow at 10:00 or any date and time within 7 days.
+1. **Category**: one of those created by an admin.
+2. **Photos or videos with the text as the caption**, in one message (up to 10, an album is fine), or just text.
+3. **Price** in rubles, used by the price filter.
+4. **Contact**: a phone number or @username, can be skipped.
+5. **Tags**: 1 to 10. Pick the category's tags or type your own separated by spaces, like hashtags (up to 5 new ones).
+6. **Publication time**: "🚀 Сразу" (now) or "🕓 Выбрать время": the time is changed with ±1 day, ±1 hour, ±10 minutes buttons or typed, within 7 days.
+7. **Display period**: 3, 7, 14 or 30 days, or any number up to 30.
 
-The bot shows a preview, and after confirmation publishes the post in the channel at the chosen time and notifies the author. A published post takes part in filtering for 7 days, then the author is told it has expired.
+The bot shows a preview with "Верно" (correct) and "Отменить" (cancel), publishes the post at the chosen time and tells the author. A published post takes part in selections for the chosen period.
 
-**Anti-spam:** a user can have only one post waiting for publication. To create another one, wait until it is published or delete it in **🗂 Мои посты**. An active post can be taken out of filtering there as well (it is also deleted from the channel if it is younger than 48 hours — Telegram does not let bots delete older messages).
+To prevent spam a user can have **1** post waiting for publication, the owner and admins have no limit ("publish now" is not limited). **🕓 Ожидают** lists them 5 per page, each with its time (press to change it), "Опубликовать сейчас" (publish now) and "Удалить" (delete). In **📢 Опубликованные** a post can be taken out of selections; it is also deleted from the channel if it is less than 48 hours old (Telegram does not let bots delete older messages).
 
-### Filtered selection to your group
+### My groups
 
-1. Create a group and add the bot to it — the group is linked to whoever added the bot (one group per user; adding the bot to another group moves the link there).
-2. In the bot choose **🔎 Подборка в мою группу** → category → tags → price range (`100000-500000`, `до 1000000`, `от 50000` or any price).
-3. The bot sends up to **20** newest active posts that have **all** the chosen tags. Posts already sent to this group are not sent again.
+Every user has their own groups, any number of them. **The bot must be an admin of the group.** If the bot is already there, write `/addgroup` in the group and press the button under the bot's answer (works for anonymous admins too). **➕ Добавить группу** opens Telegram's screen for adding the bot; the group is linked to whoever added the bot if they are its admin (`/addgroup` does the same). If the bot is already in the group, **🔄 Обновить** finds it, checks the bot's rights and drops groups the bot was removed from. When the bot is removed from a group, the group leaves the list and its owner is told.
 
-A selection can be requested once every **24 hours**. If nothing matches, the attempt is not counted. The owner has no limit, which is handy for testing.
+Groups are listed 10 per page, each with a 🟢/🔴 switch (a disabled group gets no selections) and a filter button. **⚙️ Общий фильтр** (the common filter) works in every group without its own; a group's own filter replaces it only there.
 
-### Owner
+**🔔 Автоподборка** (automatic selection, on the same screen) sends every new matching post to the enabled groups right after publication.
 
-The owner (`OWNER` in `.env`) adds categories and turns them on and off. A disabled category can't be chosen for new posts or selections; already published posts stay in the channel.
+### Selection
 
-All the limits above (7 days, 20 posts, 24 hours, 10/5 tags, 10 media) are settings in `.env`.
+1. **🔎 Подборка** → pick groups (10 per page, enabled ones are picked already) → "Продолжить".
+2. **By the groups' filters** (each group's own or the common one) or **a filter set now**: category, tags, price range (`100000-500000`, `до 1000000`, `от 50000` or any price).
+3. Each group gets up to **20** of the newest posts that have **all** chosen tags. A post never comes to the same group twice. When everything is sent, the bot reports per group.
+
+One selection per **10 minutes**. If nothing was sent, the attempt does not count. The owner has no pause.
+
+### Owner and admins
+
+The owner (`OWNER` in `.env`) adds admins in **👥 Админы** by ID or a forwarded message, and removes them. Admins differ from regular users only in posting for free and having no limit on waiting posts; they also manage categories and get logs. Only the owner sees the "👥 Админы" button. Admins can also be set in `.env` (`ADMINS`).
+
+All limits above (days, 20 posts, 10 minutes, 10/5 tags, 10 media) can be changed in `.env`.
+
+### Logs
+
+`/logs` in a private chat with the bot sends a zip archive with the logs of the last day, `/logs 3` of the last three (up to 14). It works for the owner and admins. Tokens and passwords are cut out, but logs contain users' IDs and messages, so keep the archive private.
 
 ## Payments
 
-Publishing is free for now. Paid posts (Robokassa, YooMoney or Telegram Payments) can be added in one place: `pay_for_ad` in [`app/services/payments.py`](app/services/payments.py), which is called before a post is created.
+Publishing is free by default. Set `POST_PRICE_STARS` in `.env` to charge [Telegram Stars](https://core.telegram.org/bots/payments-stars) for each day of display: at `5`, a 7-day post costs 35 ⭐. No payment provider is needed, and the owner always posts for free.
+
+The post is created only after the payment. If it can't be created, or the author deletes it before publication, the Stars are returned automatically; a payment interrupted by a restart is finished on the next start. The code is in [`app/services/payments.py`](app/services/payments.py).
 
 ## Quick start (Docker)
 
@@ -115,11 +130,16 @@ Tables are created automatically on the first start.
 | `POSTGRES_URL` | — | `postgres://user:password@host:5432/db` |
 | `REDIS_URL` | — | Redis for FSM state and post drafts |
 | `REDIS_URL_SCHEDULER` | — | Redis database for scheduled jobs |
+| `ADMINS` | — | Telegram IDs of admins, separated by commas (not needed for the owner); others are added in the bot |
 | `TIMEZONE` | `Europe/Moscow` | Time zone for dates users type and see |
-| `AD_ACTIVE_DAYS` | `7` | How long a published post takes part in filtering |
+| `MAX_ACTIVE_DAYS` | `30` | The longest display period an author can choose |
+| `AD_ACTIVE_DAYS` | `7` | Display period of posts created before authors could choose it |
+| `POST_PRICE_STARS` | `0` | Price of one day of display in Telegram Stars; `0` means free |
 | `MAX_PUBLISH_DELAY_DAYS` | `7` | How far ahead a post can be scheduled |
 | `FILTER_LIMIT` | `20` | Posts per selection |
-| `FILTER_COOLDOWN_HOURS` | `24` | Pause between selections of one user |
+| `FILTER_COOLDOWN_MINUTES` | `10` | Pause between selections of one user, in minutes (0: no pause) |
+| `MAX_WAITING_POSTS` | `1` | Posts of a user waiting for publication (no limit for the owner and admins) |
+| `MAX_GROUPS` | `0` | Groups per user (0: no limit) |
 | `MAX_TAGS` / `MAX_NEW_TAGS` | `10` / `5` | Tags per post / new tags per post |
 | `MAX_MEDIA` | `10` | Photos and videos per post (Telegram allows at most 10) |
 
@@ -131,15 +151,15 @@ Scheduled publications are stored in Redis and survive restarts; if the bot was 
 bot.py                 # entry point
 app/
 ├── config.py          # .env settings and limits
-├── db/                # asyncpg pool, tables, queries (posts, tags, categories, groups)
+├── db/                # asyncpg pool, tables, queries (posts, tags, categories, groups, filters, payments)
 ├── filters/           # owner filter, command filter
-├── handlers/          # menu, post creation, my posts, groups, selections, owner categories
+├── handlers/          # menu, post creation, my posts, groups, selections, payments, owner categories
 ├── keyboards/         # inline keyboards and callback data
 ├── logging_setup/     # rotating logs
 ├── middlewares/       # update logging
 ├── redis/             # FSM storage, media of post drafts
 ├── scheduler/         # publication, expiry and selection cooldown jobs
-├── services/          # building and sending posts, payment hook
+├── services/          # sending posts, automatic delivery, payments
 └── utils/             # parsing prices, tags and dates; FSM states
 tests/                 # unit, SQL and end-to-end tests
 ```

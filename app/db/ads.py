@@ -9,11 +9,15 @@ log = logging.getLogger(__name__)
 
 MediaType = Literal["photo", "video"]
 
+
+class TooManyWaitingPosts(Exception):
+    """The user already has the most posts waiting for publication."""
+
 _AD_SELECT = """
     SELECT
         a.id, a.owner_telegram_id, a.category_id, c.name AS category_name,
         a.description, a.price, a.status::text AS status,
-        a.publish_at, a.expires_at, a.channel_message_id, a.channel_message_ids, a.created_at
+        a.publish_at, a.expires_at, a.channel_message_id, a.channel_message_ids, a.active_days, a.contact, a.created_at
     FROM advertisements a
     JOIN categories c ON c.id = a.category_id
 """
@@ -28,23 +32,39 @@ async def create_scheduled_ad(
         tag_ids: list[int],
         new_tag_names: list[str],
         media: list[tuple[MediaType, str]],
+        active_days: int | None = None,
+        contact: str | None = None,
+        payment_id: int | None = None,
+        max_waiting: int | None = None,
 ) -> int:
     """
     Save a post waiting for publication together with its media and tags, in one transaction.
 
     New tags are created only here, so tags of a cancelled draft don't pile up in the category.
 
-    :raises asyncpg.UniqueViolationError: the user already has a post waiting for publication.
+    A paid post closes its payment in the same transaction, so it can be neither lost nor created twice.
+
+    :param max_waiting: refuse if the user already has this many posts waiting for publication.
+    :raises TooManyWaitingPosts:
     :return: ID of the post.
     """
     pool = await db.get_pool()
 
     async with pool.acquire() as conn:
         async with conn.transaction():
+            if max_waiting is not None:
+                # The lock makes two posts created at once count each other
+                await conn.execute("SELECT pg_advisory_xact_lock($1);", owner_telegram_id)
+                waiting = await conn.fetchval(
+                    "SELECT count(*) FROM advertisements WHERE owner_telegram_id = $1 AND status = 'scheduled';",
+                    owner_telegram_id,
+                )
+                if waiting >= max_waiting:
+                    raise TooManyWaitingPosts
             ad_id = await conn.fetchval(
                 """
-                INSERT INTO advertisements (owner_telegram_id, category_id, description, price, publish_at)
-                VALUES ($1, $2, $3, $4, $5)
+                INSERT INTO advertisements (owner_telegram_id, category_id, description, price, publish_at, active_days, contact)
+                VALUES ($1, $2, $3, $4, $5, $6, $7)
                 RETURNING id;
                 """,
                 owner_telegram_id,
@@ -52,7 +72,18 @@ async def create_scheduled_ad(
                 description,
                 price,
                 publish_at,
+                active_days,
+                contact,
             )
+
+            if payment_id is not None:
+                closed = await conn.execute(
+                    "UPDATE payments SET status = 'done', ad_id = $2 WHERE id = $1 AND status = 'paid';",
+                    payment_id,
+                    ad_id,
+                )
+                if closed != "UPDATE 1":
+                    raise RuntimeError(f"Payment {payment_id} is not waiting for a post")
 
             all_tag_ids = list(dict.fromkeys(
                 tag_ids + await get_or_create_tags(conn, category_id, new_tag_names, owner_telegram_id)
@@ -103,28 +134,65 @@ async def get_ad(ad_id: int) -> Optional[dict]:
     return ad
 
 
-async def get_scheduled_ad(owner_telegram_id: int) -> Optional[dict]:
-    pool = await db.get_pool()
-
-    row = await pool.fetchrow(
-        _AD_SELECT + " WHERE a.owner_telegram_id = $1 AND a.status = 'scheduled';",
-        owner_telegram_id,
-    )
-    return dict(row) if row else None
-
-
-async def get_user_ads(owner_telegram_id: int, limit: int = 10) -> list[dict]:
-    """Waiting and active posts of the user, newest first."""
+async def get_scheduled_ads(owner_telegram_id: int, offset: int = 0, limit: int = 5) -> list[dict]:
+    """Posts of the user waiting for publication, soonest first."""
     pool = await db.get_pool()
 
     rows = await pool.fetch(
         _AD_SELECT + """
-        WHERE a.owner_telegram_id = $1 AND a.status IN ('scheduled', 'active')
-        ORDER BY a.publish_at DESC
-        LIMIT $2;
+        WHERE a.owner_telegram_id = $1 AND a.status = 'scheduled'
+        ORDER BY a.publish_at, a.id
+        OFFSET $2 LIMIT $3;
+        """,
+        owner_telegram_id,
+        offset,
+        limit,
+    )
+    return [dict(r) for r in rows]
+
+
+async def count_scheduled_ads(owner_telegram_id: int) -> int:
+    pool = await db.get_pool()
+    return await pool.fetchval(
+        "SELECT count(*) FROM advertisements WHERE owner_telegram_id = $1 AND status = 'scheduled';",
+        owner_telegram_id,
+    )
+
+
+async def reschedule_ad(ad_id: int, owner_telegram_id: int, publish_at: datetime) -> bool:
+    pool = await db.get_pool()
+    result = await pool.execute(
+        """
+        UPDATE advertisements SET publish_at = $3
+        WHERE id = $1 AND owner_telegram_id = $2 AND status = 'scheduled';
+        """,
+        ad_id,
+        owner_telegram_id,
+        publish_at,
+    )
+    return result != "UPDATE 0"
+
+
+async def count_user_ads(owner_telegram_id: int) -> int:
+    pool = await db.get_pool()
+    return await pool.fetchval(
+        "SELECT count(*) FROM advertisements WHERE owner_telegram_id = $1 AND status = 'active';", owner_telegram_id,
+    )
+
+
+async def get_user_ads(owner_telegram_id: int, limit: int = 10, offset: int = 0) -> list[dict]:
+    """Published posts of the user that are still shown in selections, newest first."""
+    pool = await db.get_pool()
+
+    rows = await pool.fetch(
+        _AD_SELECT + """
+        WHERE a.owner_telegram_id = $1 AND a.status = 'active'
+        ORDER BY a.publish_at DESC, a.id DESC
+        LIMIT $2 OFFSET $3;
         """,
         owner_telegram_id,
         limit,
+        offset,
     )
     return [dict(r) for r in rows]
 
@@ -137,14 +205,20 @@ async def get_ads_by_status(status: str) -> list[dict]:
 
 
 async def cancel_scheduled_ad(ad_id: int, owner_telegram_id: int) -> bool:
-    """Delete a post that is still waiting for publication."""
+    """Delete a post that is still waiting for publication. A payment for it is marked for a refund."""
     pool = await db.get_pool()
 
-    result = await pool.execute(
-        "DELETE FROM advertisements WHERE id = $1 AND owner_telegram_id = $2 AND status = 'scheduled';",
-        ad_id,
-        owner_telegram_id,
-    )
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            result = await conn.execute(
+                "DELETE FROM advertisements WHERE id = $1 AND owner_telegram_id = $2 AND status = 'scheduled';",
+                ad_id,
+                owner_telegram_id,
+            )
+            if result != "DELETE 0":
+                await conn.execute(
+                    "UPDATE payments SET status = 'refunding' WHERE ad_id = $1 AND status = 'done';", ad_id,
+                )
 
     log.info("[DB] Scheduled ad cancelled: ad_id=%s, success=%s", ad_id, result != "DELETE 0")
     return result != "DELETE 0"

@@ -1,4 +1,4 @@
-"""The owner adds categories and turns them on and off."""
+"""The owner and admins add categories and turn them on and off."""
 import contextlib
 import html
 
@@ -9,24 +9,24 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 
 from app.db.categories import create_category, get_all_categories, get_category, set_category_active
-from app.filters.chat_filters import IsOwner
+from app.filters.chat_filters import IsAdmin
 from app.keyboards.callbacks import MenuCb, OwnerCatCb, PageCb
-from app.keyboards.owner_ikb import OwnerIKB
+from app.keyboards.user_ikb import OwnerIKB
 from app.utils.fsm import CategoryAdd
 from app.utils.text import edit_text
 
 router = Router()
-router.message.filter(F.chat.type == ChatType.PRIVATE, IsOwner())
-router.callback_query.filter(F.message.chat.type == ChatType.PRIVATE, IsOwner())
+router.message.filter(F.chat.type == ChatType.PRIVATE, IsAdmin())
+router.callback_query.filter(F.message.chat.type == ChatType.PRIVATE, IsAdmin())
 
 CATEGORY_MIN_LEN = 2
 CATEGORY_MAX_LEN = 40
 
 CATEGORIES_TEXT = (
     "<b>🗃 Категории</b>\n\n"
-    "🟢 — доступна, 🔴 — отключена: её нельзя выбрать при создании поста и в подборке, "
-    "уже опубликованные посты остаются в канале.\n\n"
-    "Нажмите на категорию, чтобы включить или отключить её."
+    "Зелёная категория включена: её можно выбрать в посте и в фильтре.\n"
+    "Без цвета выключена: её не видно, уже опубликованные посты остаются в канале.\n\n"
+    "Нажмите на категорию, чтобы включить или выключить её."
 )
 
 
@@ -34,7 +34,7 @@ CATEGORIES_TEXT = (
 async def categories_menu(query: CallbackQuery, state: FSMContext) -> None:
     await state.clear()
     categories = await get_all_categories()
-    text = CATEGORIES_TEXT if categories else "<b>🗃 Категорий пока нет.</b>\n\nДобавьте первую — например «Авто»."
+    text = CATEGORIES_TEXT if categories else "<b>🗃 Категорий пока нет.</b>\n\nДобавьте первую, например «Авто»."
     await edit_text(query, text, OwnerIKB.categories_menu(categories), "categories_menu")
 
 
@@ -66,7 +66,7 @@ async def add_category_start(query: CallbackQuery, state: FSMContext) -> None:
     await state.set_state(CategoryAdd.wait_category_name)
     await edit_text(
         query,
-        f"Напишите название новой категории ({CATEGORY_MIN_LEN}–{CATEGORY_MAX_LEN} символов), например «Авто».",
+        f"Напишите название новой категории (от {CATEGORY_MIN_LEN} до {CATEGORY_MAX_LEN} символов), например «Авто».",
         OwnerIKB.back_to_categories(),
         "add_category_start",
     )

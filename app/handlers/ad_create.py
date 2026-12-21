@@ -1,31 +1,34 @@
 """
-Creating a post: category -> photos/videos -> text -> price -> tags -> publication time -> preview.
+Creating a post: category -> photos/videos with the text (or just text) -> price -> contact -> tags ->
+publication time -> display period -> preview -> payment (if posts are paid).
 """
 import contextlib
 import html
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 
 from aiogram import Bot, F, Router
 from aiogram.enums import ChatType
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
-from asyncpg import UniqueViolationError
 
 from app.config import config
-from app.db.ads import create_scheduled_ad, get_scheduled_ad
 from app.db.categories import get_active_categories, get_category
 from app.db.tags import get_tags, get_tags_by_category
 from app.db.users import upsert_user
-from app.keyboards.callbacks import CategoryCb, MenuCb, PageCb, StepCb, TagCb
+from app.keyboards.callbacks import CategoryCb, DaysCb, MenuCb, PageCb, StepCb, TagCb, TimeCb
 from app.keyboards.user_ikb import UserIKB
-from app.redis.functions import clear_media, first_time, push_media, take_media
-from app.scheduler.ad_publish import publish_ad, schedule_publish
-from app.services.payments import pay_for_ad
-from app.services.posts import MAX_DESCRIPTION_TEXT_ONLY, MAX_DESCRIPTION_WITH_MEDIA, send_ad
+from app.redis.functions import clear_media, first_time, keep_caption, push_media, remember_screen, take_caption, take_media
+from app.db.ads import TooManyWaitingPosts
+from app.services.payments import post_cost, send_post_invoice, waiting_limit_reached, waiting_limit_text
+from app.services.roles import max_waiting_posts
+from app.services.posts import MAX_DESCRIPTION_TEXT_ONLY, MAX_DESCRIPTION_WITH_MEDIA, send_ad_messages
+from app.services.publishing import PUBLISH_NOW_WINDOW, create_from_draft, is_later, launch
+from app.utils import time_pick
 from app.utils.fsm import AdAdd
-from app.utils.parsing import format_dt, parse_price, parse_publish_time, parse_tags_input
+from app.utils.parsing import format_dt, parse_days, parse_price, parse_publish_time, parse_tags_input
+from app.utils.screen import clear_screen
 from app.utils.text import edit_text
 
 log = logging.getLogger(__name__)
@@ -35,16 +38,12 @@ router.message.filter(F.chat.type == ChatType.PRIVATE)
 router.callback_query.filter(F.message.chat.type == ChatType.PRIVATE)
 
 MIN_DESCRIPTION = 10
-# A post scheduled closer than this is published right away
-PUBLISH_NOW_WINDOW = timedelta(seconds=30)
+MAX_CONTACT = 64
+STEPS = 7
 
 
-def _now() -> datetime:
-    return datetime.now(timezone.utc)
-
-
-def _description_limit(data: dict) -> int:
-    return MAX_DESCRIPTION_WITH_MEDIA if data.get("media") else MAX_DESCRIPTION_TEXT_ONLY
+def _step(number: int, text: str) -> str:
+    return f"<b>Шаг {number} из {STEPS}.</b> {text}"
 
 
 def _tag_names(data: dict) -> list[str]:
@@ -52,7 +51,17 @@ def _tag_names(data: dict) -> list[str]:
 
 
 def _hashtags(names: list[str]) -> str:
-    return " ".join(f"#{name}" for name in names) or "—"
+    return " ".join(f"#{name}" for name in names) or "пока нет"
+
+
+def _check_description(text: str, has_media: bool) -> str | None:
+    """:return: what is wrong with the text, or None."""
+    limit = MAX_DESCRIPTION_WITH_MEDIA if has_media else MAX_DESCRIPTION_TEXT_ONLY
+    if len(text) < MIN_DESCRIPTION:
+        return f"Текст слишком короткий: нужно хотя бы {MIN_DESCRIPTION} символов."
+    if len(text) > limit:
+        return f"Текст слишком длинный: {len(text)} из {limit} символов. Сократите его."
+    return None
 
 
 '''------------------------------------------------ Start ------------------------------------------------'''
@@ -63,36 +72,13 @@ async def create_start(query: CallbackQuery, state: FSMContext) -> None:
     await state.clear()
     await clear_media(query.from_user.id)
 
-    pending = await get_scheduled_ad(query.from_user.id)
-    if pending:
-        await edit_text(
-            query,
-            "<b>🕓 У вас уже есть пост, который ждёт публикации</b> "
-            f"({format_dt(pending['publish_at'], config.TIMEZONE)}).\n\n"
-            "Новый пост можно создать после его публикации — бот пришлёт уведомление. "
-            "Или удалите ожидающий пост.",
-            UserIKB.pending_ad(pending["id"]),
-            "create_start",
-        )
-        return
-
     categories = await get_active_categories()
     if not categories:
-        await edit_text(
-            query,
-            "Пока нет ни одной категории — их добавляет владелец бота. Загляните позже.",
-            UserIKB.back_to_menu(),
-            "create_start",
-        )
+        await edit_text(query, "Категорий пока нет: их добавляет администратор. Загляните позже.", UserIKB.back_to_menu())
         return
 
     await state.set_state(AdAdd.wait_category)
-    await edit_text(
-        query,
-        "<b>📌 Новый пост</b>\n\nШаг 1 из 6. Выберите категорию:",
-        UserIKB.categories(categories, "ad"),
-        "create_start",
-    )
+    await edit_text(query, "<b>📌 Новый пост</b>\n\n" + _step(1, "Выберите категорию."), UserIKB.categories(categories, "ad"))
 
 
 @router.callback_query(AdAdd.wait_category, PageCb.filter(F.target == "ad_cat"))
@@ -111,32 +97,33 @@ async def choose_category(query: CallbackQuery, callback_data: CategoryCb, state
         return
 
     await state.update_data(category_id=category["id"], category_name=category["name"], tags={}, new_tags=[])
-    await state.set_state(AdAdd.wait_medias)
+    await state.set_state(AdAdd.wait_content)
     await edit_text(
         query,
         f"<b>📌 Новый пост · {html.escape(category['name'])}</b>\n\n"
-        f"Шаг 2 из 6. Отправьте фото или видео для поста — до {config.MAX_MEDIA} шт., можно альбомом.\n"
-        "Когда закончите, нажмите «Далее». Пост без медиа — просто нажмите «Далее».",
-        UserIKB.media_step(),
-        "choose_category",
+        + _step(2, "Отправьте объявление одним сообщением: фото или видео с описанием в подписи "
+                   f"(можно альбомом, до {config.MAX_MEDIA} шт.).\n\n"
+                   "Без фото просто напишите текст: что продаёте, состояние, город."),
+        UserIKB.content_step(has_media=False),
     )
 
 
-'''------------------------------------------------ Media ------------------------------------------------'''
+'''------------------------------------------------ Content ------------------------------------------------'''
 
 
-@router.message(AdAdd.wait_medias, F.photo | F.video)
+@router.message(AdAdd.wait_content, F.photo | F.video)
 async def add_media(message: Message) -> None:
     user_id = message.from_user.id
     media_type, file_id = ("photo", message.photo[-1].file_id) if message.photo else ("video", message.video.file_id)
 
-    added = await push_media(user_id, media_type, file_id, config.MAX_MEDIA)
+    if message.caption:
+        await keep_caption(user_id, message.caption.strip())
 
-    if not added:
+    if not await push_media(user_id, media_type, file_id, config.MAX_MEDIA):
         if await first_time(f"media_full:{user_id}", 10):
             await message.answer(
-                f"⚠️ В посте может быть не больше {config.MAX_MEDIA} фото и видео — лишние не добавлены.",
-                reply_markup=UserIKB.media_step(),
+                f"⚠️ В посте может быть не больше {config.MAX_MEDIA} фото и видео, лишние не добавлены.",
+                reply_markup=UserIKB.content_step(has_media=True),
             )
         return
 
@@ -145,80 +132,119 @@ async def add_media(message: Message) -> None:
         return
 
     await message.answer(
-        "📎 Добавлено. Можно отправить ещё или нажать «Далее».",
-        reply_markup=UserIKB.media_step(),
+        "📎 Добавлено. Можно отправить ещё фото или нажать «Продолжить».\n\n"
+        "Если описания не было в подписи, бот попросит его на следующем шаге.",
+        reply_markup=UserIKB.content_step(has_media=True),
     )
 
 
-@router.message(AdAdd.wait_medias)
-async def wrong_media(message: Message) -> None:
-    await message.answer(
-        "Пришлите фото или видео — или нажмите «Далее», чтобы сделать пост без них.",
-        reply_markup=UserIKB.media_step(),
-    )
-
-
-@router.callback_query(AdAdd.wait_medias, StepCb.filter(F.step == "media_done"))
-async def media_done(query: CallbackQuery, state: FSMContext) -> None:
-    media = await take_media(query.from_user.id)
+@router.message(AdAdd.wait_content, F.text)
+async def add_text(message: Message, state: FSMContext) -> None:
+    """Text alone is the post's text. Photos sent before it stay in the post."""
+    media = await take_media(message.from_user.id)
+    await take_caption(message.from_user.id)
     await state.update_data(media=media)
-    await state.set_state(AdAdd.wait_description)
+    await set_description(message, state, message.text.strip())
 
-    limit = _description_limit({"media": media})
+
+@router.message(AdAdd.wait_content)
+async def wrong_content(message: Message) -> None:
+    await message.answer("Пришлите фото, видео или текст объявления.", reply_markup=UserIKB.content_step(has_media=False))
+
+
+@router.callback_query(AdAdd.wait_content, StepCb.filter(F.step == "content_done"))
+async def content_done(query: CallbackQuery, state: FSMContext) -> None:
+    media = await take_media(query.from_user.id)
+    caption = await take_caption(query.from_user.id)
+    if not media:
+        await query.answer("Сначала отправьте фото, видео или текст", show_alert=True)
+        return
+
+    await state.update_data(media=media)
+    if caption:
+        await query.answer()
+        await set_description(query.message, state, caption)
+        return
+
+    await state.set_state(AdAdd.wait_description)
     await edit_text(
         query,
-        f"Медиа в посте: <b>{len(media)}</b>.\n\n"
-        f"Шаг 3 из 6. Напишите текст объявления (до {limit} символов): что предлагаете, "
-        "состояние, город, как с вами связаться.",
+        f"📎 Фото и видео: <b>{len(media)}</b>.\n\nТеперь напишите текст объявления: что продаёте, состояние, город.",
         UserIKB.cancel(),
-        "media_done",
     )
-
-
-'''---------------------------------------------- Text, price ----------------------------------------------'''
 
 
 @router.message(AdAdd.wait_description, F.text)
 async def add_description(message: Message, state: FSMContext) -> None:
-    data = await state.get_data()
-    text = message.text.strip()
-    limit = _description_limit(data)
+    await set_description(message, state, message.text.strip())
 
-    if len(text) < MIN_DESCRIPTION:
-        await message.answer(f"Текст слишком короткий — напишите хотя бы {MIN_DESCRIPTION} символов.")
-        return
-    if len(text) > limit:
-        await message.answer(f"Текст слишком длинный: {len(text)} из {limit} символов. Сократите его, пожалуйста.")
+
+@router.message(AdAdd.wait_description)
+async def wrong_description(message: Message) -> None:
+    await message.answer("Напишите текст объявления обычным сообщением.")
+
+
+async def set_description(message: Message, state: FSMContext, text: str) -> None:
+    data = await state.get_data()
+    if error := _check_description(text, bool(data.get("media"))):
+        await state.set_state(AdAdd.wait_description)
+        await message.answer(f"{error}\n\nНапишите текст ещё раз.", reply_markup=UserIKB.cancel())
         return
 
     await state.update_data(description=text)
     await state.set_state(AdAdd.wait_price)
     await message.answer(
-        "Шаг 4 из 6. Укажите цену в рублях, например <code>150000</code> или <code>1 500 000</code>.",
+        _step(3, "Укажите цену в рублях, например <code>150000</code> или <code>1 500 000</code>."),
         reply_markup=UserIKB.cancel(),
     )
 
 
-@router.message(AdAdd.wait_description)
-async def wrong_description(message: Message) -> None:
-    await message.answer("Нужен текст объявления — просто напишите его сообщением.")
+'''------------------------------------------------ Price, contact ------------------------------------------------'''
 
 
 @router.message(AdAdd.wait_price, F.text)
 async def add_price(message: Message, state: FSMContext) -> None:
     price = parse_price(message.text)
     if price is None:
-        await message.answer("Не понял цену. Напишите число, например <code>150000</code>.")
+        await message.answer("Не понял цену. Напишите число, например <code>150000</code>.", reply_markup=UserIKB.cancel())
         return
 
     await state.update_data(price=price)
-    await state.set_state(AdAdd.wait_tags)
-    await show_tags(message, state)
+    await state.set_state(AdAdd.wait_contact)
+    await message.answer(
+        _step(4, "Как с вами связаться? Напишите номер телефона или @username.\n\n"
+                 "Контакт будет виден всем в канале. Можно пропустить, тогда покупатели напишут вам в Telegram сами."),
+        reply_markup=UserIKB.skip("contact_skip"),
+    )
 
 
 @router.message(AdAdd.wait_price)
 async def wrong_price(message: Message) -> None:
-    await message.answer("Напишите цену числом, например <code>150000</code>.")
+    await message.answer("Напишите цену числом, например <code>150000</code>.", reply_markup=UserIKB.cancel())
+
+
+@router.message(AdAdd.wait_contact, F.text)
+async def add_contact(message: Message, state: FSMContext) -> None:
+    contact = " ".join(message.text.split())
+    if not 3 <= len(contact) <= MAX_CONTACT:
+        await message.answer(f"Контакт должен быть от 3 до {MAX_CONTACT} символов.", reply_markup=UserIKB.skip("contact_skip"))
+        return
+
+    await state.update_data(contact=contact)
+    await state.set_state(AdAdd.wait_tags)
+    await show_tags(message, state)
+
+
+@router.callback_query(AdAdd.wait_contact, StepCb.filter(F.step == "contact_skip"))
+async def skip_contact(query: CallbackQuery, state: FSMContext) -> None:
+    await state.update_data(contact=None)
+    await state.set_state(AdAdd.wait_tags)
+    await show_tags(query, state)
+
+
+@router.message(AdAdd.wait_contact)
+async def wrong_contact(message: Message) -> None:
+    await message.answer("Напишите контакт текстом или нажмите «Пропустить».", reply_markup=UserIKB.skip("contact_skip"))
 
 
 '''------------------------------------------------ Tags ------------------------------------------------'''
@@ -228,23 +254,22 @@ async def show_tags(event: Message | CallbackQuery, state: FSMContext, page: int
     data = await state.get_data()
     tags = await get_tags_by_category(data["category_id"])
     selected = {int(tag_id) for tag_id in data.get("tags", {})}
-    new_tags = data.get("new_tags", [])
     names = _tag_names(data)
 
-    text = (
-        f"Шаг 5 из 6. Выберите теги — по ним пост найдут в подборках. "
-        f"Минимум 1, максимум {config.MAX_TAGS}, новых можно добавить до {config.MAX_NEW_TAGS}.\n\n"
-        f"Выбрано ({len(names)}/{config.MAX_TAGS}): {_hashtags(names)}"
+    text = _step(
+        5,
+        f"Выберите теги, по ним пост найдут в подборках. Нужен хотя бы 1, можно до {config.MAX_TAGS}.\n\n"
+        f"Выбрано ({len(names)}/{config.MAX_TAGS}): {_hashtags(names)}",
     )
     if not tags:
-        text += "\n\nВ этой категории пока нет тегов — добавьте свои кнопкой «➕ Новые теги»."
+        text += "\n\nВ этой категории тегов ещё нет, добавьте свои кнопкой «➕ Новые теги»."
 
-    allow_new = len(new_tags) < config.MAX_NEW_TAGS and len(names) < config.MAX_TAGS
-    await edit_text(event, text, UserIKB.tags(tags, selected, "ad", page, allow_new), "show_tags")
+    allow_new = len(data.get("new_tags", [])) < config.MAX_NEW_TAGS and len(names) < config.MAX_TAGS
+    await edit_text(event, text, UserIKB.tags(tags, selected, "ad", page, allow_new))
 
 
-@router.callback_query(AdAdd.wait_tags, PageCb.filter(F.target == "ad_tags"))
-async def tags_page(query: CallbackQuery, callback_data: PageCb, state: FSMContext) -> None:
+@router.callback_query(AdAdd.wait_tags, TagCb.filter((F.flow == "ad") & (F.tag_id == 0)))
+async def tags_page(query: CallbackQuery, callback_data: TagCb, state: FSMContext) -> None:
     await show_tags(query, state, callback_data.page)
 
 
@@ -281,11 +306,10 @@ async def new_tags_start(query: CallbackQuery, state: FSMContext) -> None:
     await state.set_state(AdAdd.wait_new_tags)
     await edit_text(
         query,
-        f"Напишите новые теги через запятую — можно ещё {left}.\n"
-        "Например: <code>красное, легковое, седан</code>\n\n"
-        "Тег — одно-два слова; пробелы заменятся на «_».",
+        f"Напишите новые теги через пробел, можно ещё {left}.\n"
+        "Например: <code>красное седан автомат</code>\n\n"
+        "Тег из двух слов пишите через «_»: <code>левый_руль</code>.",
         UserIKB.new_tags_back(),
-        "new_tags_start",
     )
 
 
@@ -323,9 +347,9 @@ async def add_new_tags(message: Message, state: FSMContext) -> None:
 
     notes = []
     if rejected:
-        notes.append("Не подошли (2–30 букв или цифр): " + ", ".join(html.escape(r) for r in rejected))
+        notes.append("Не подошли (нужно от 2 до 30 букв или цифр): " + ", ".join(html.escape(r) for r in rejected))
     if skipped:
-        notes.append("Не добавлены из-за лимита: " + ", ".join(skipped))
+        notes.append("Не добавлены, достигнут лимит: " + ", ".join(skipped))
     if notes:
         await message.answer("⚠️ " + "\n".join(notes))
 
@@ -334,103 +358,140 @@ async def add_new_tags(message: Message, state: FSMContext) -> None:
 
 @router.message(AdAdd.wait_new_tags)
 async def wrong_new_tags(message: Message) -> None:
-    await message.answer("Напишите теги текстом через запятую.")
+    await message.answer("Напишите теги текстом через пробел.")
 
 
 @router.callback_query(AdAdd.wait_tags, StepCb.filter(F.step == "ad_tags_done"))
 async def tags_done(query: CallbackQuery, state: FSMContext) -> None:
-    data = await state.get_data()
-    if not _tag_names(data):
+    if not _tag_names(await state.get_data()):
         await query.answer("Выберите хотя бы один тег", show_alert=True)
         return
 
     await state.set_state(AdAdd.wait_publish_date)
-    await edit_text(
-        query,
-        "Шаг 6 из 6. Когда опубликовать пост?\n\n"
-        "Выберите вариант или напишите дату и время "
-        f"({format_dt(_now(), config.TIMEZONE).split()[-1]}), например <code>25.12 18:30</code> "
-        f"или просто <code>18:30</code>. Не позже чем через {config.MAX_PUBLISH_DELAY_DAYS} дн.",
-        UserIKB.publish_time(),
-        "tags_done",
-    )
+    await edit_text(query, _step(6, "Когда опубликовать пост?"), UserIKB.publish_time())
 
 
 '''-------------------------------------------- Publication time --------------------------------------------'''
 
 
-async def set_publish_time(event: Message | CallbackQuery, state: FSMContext, bot: Bot, publish_at: datetime) -> None:
-    now = _now()
-    if publish_at < now - timedelta(minutes=1):
-        await edit_text(event, "Это время уже прошло — выберите другое.", UserIKB.publish_time())
-        return
-    if publish_at > now + timedelta(days=config.MAX_PUBLISH_DELAY_DAYS):
-        await edit_text(
-            event,
-            f"Слишком далеко: публикацию можно запланировать не позже чем через "
-            f"{config.MAX_PUBLISH_DELAY_DAYS} дн.",
-            UserIKB.publish_time(),
+@router.callback_query(AdAdd.wait_publish_date, StepCb.filter(F.step == "publish_now"))
+async def publish_now(query: CallbackQuery, state: FSMContext) -> None:
+    await state.update_data(publish_at=time_pick.now().isoformat())
+    await ask_duration(query, state)
+
+
+@router.callback_query(AdAdd.wait_publish_date, StepCb.filter(F.step == "publish_pick"))
+async def publish_pick(query: CallbackQuery, state: FSMContext) -> None:
+    if await waiting_limit_reached(query.from_user.id):
+        await query.answer(
+            waiting_limit_text(await max_waiting_posts(query.from_user.id)) + " Сейчас можно опубликовать только сразу.",
+            show_alert=True,
         )
         return
+    moment = time_pick.initial()
+    await state.update_data(pick_at=moment.isoformat())
+    await state.set_state(AdAdd.wait_time_pick)
+    await edit_text(query, time_pick.picker_text(_step(6, "Время публикации:"), moment), UserIKB.time_picker())
 
-    publish_at = max(publish_at, now)
-    await state.update_data(publish_at=publish_at.isoformat())
-    await state.set_state(AdAdd.confirm)
 
+@router.callback_query(AdAdd.wait_time_pick, TimeCb.filter())
+async def move_time(query: CallbackQuery, callback_data: TimeCb, state: FSMContext) -> None:
+    moment = time_pick.shift((await state.get_data()).get("pick_at"), callback_data.minutes)
+    await state.update_data(pick_at=moment.isoformat())
+    await edit_text(query, time_pick.picker_text(_step(6, "Время публикации:"), moment), UserIKB.time_picker())
+
+
+@router.message(AdAdd.wait_time_pick, F.text)
+async def typed_time(message: Message, state: FSMContext) -> None:
+    moment = parse_publish_time(message.text, time_pick.now(), config.TIMEZONE)
+    if moment is None:
+        await message.answer("Не понял время. Напишите, например, <code>25.12 18:30</code> или <code>18:30</code>.")
+        return
+    moment = time_pick.clamp(moment)
+    await state.update_data(pick_at=moment.isoformat())
+    await message.answer(time_pick.picker_text(_step(6, "Время публикации:"), moment), reply_markup=UserIKB.time_picker())
+
+
+@router.callback_query(AdAdd.wait_time_pick, StepCb.filter(F.step == "time_done"))
+async def time_done(query: CallbackQuery, state: FSMContext) -> None:
     data = await state.get_data()
-    chat_id = event.chat.id if isinstance(event, Message) else event.message.chat.id
-    if isinstance(event, CallbackQuery):
-        await event.answer()
+    moment = time_pick.clamp(datetime.fromisoformat(data.get("pick_at") or time_pick.initial().isoformat()))
+    await state.update_data(publish_at=moment.isoformat())
+    await ask_duration(query, state)
+
+
+async def ask_duration(query: CallbackQuery, state: FSMContext) -> None:
+    await state.set_state(AdAdd.wait_duration)
+    price = await post_cost(query.from_user.id, 1)
+    await edit_text(
+        query,
+        _step(7, f"Сколько дней показывать пост в подборках? Выберите или напишите число от 1 до {config.MAX_ACTIVE_DAYS}.")
+        + (f"\n\nСтоимость: {price} ⭐ за день." if price else ""),
+        UserIKB.duration(config.MAX_ACTIVE_DAYS),
+    )
+
+
+'''--------------------------------------------- Display period ---------------------------------------------'''
+
+
+@router.callback_query(AdAdd.wait_duration, DaysCb.filter())
+async def duration_button(query: CallbackQuery, callback_data: DaysCb, state: FSMContext, bot: Bot) -> None:
+    if not 1 <= callback_data.days <= config.MAX_ACTIVE_DAYS:
+        await query.answer("Этот срок недоступен", show_alert=True)
+        return
+    with contextlib.suppress(TelegramBadRequest):  # the press may be too old to answer
+        await query.answer()
+    with contextlib.suppress(TelegramBadRequest):
+        await query.message.delete()
+    await show_preview(query.from_user.id, state, bot, callback_data.days)
+
+
+@router.message(AdAdd.wait_duration)
+async def duration_text(message: Message, state: FSMContext, bot: Bot) -> None:
+    days = parse_days(message.text or "", config.MAX_ACTIVE_DAYS)
+    if days is None:
+        await message.answer(
+            f"Напишите число дней от 1 до {config.MAX_ACTIVE_DAYS}, например <code>10</code>.",
+            reply_markup=UserIKB.duration(config.MAX_ACTIVE_DAYS),
+        )
+        return
+    await show_preview(message.from_user.id, state, bot, days)
+
+
+async def show_preview(chat_id: int, state: FSMContext, bot: Bot, active_days: int) -> None:
+    await state.update_data(active_days=active_days)
+    await state.set_state(AdAdd.confirm)
+    data = await state.get_data()
 
     preview = {
         "description": data["description"],
         "price": data["price"],
         "category_name": data["category_name"],
+        "contact": data.get("contact"),
         "tags": _tag_names(data),
         "media": [tuple(item) for item in data.get("media", [])],
     }
+    await clear_screen(bot, chat_id)  # an earlier preview, if the period was typed again
     try:
-        await send_ad(bot, chat_id, preview)
+        sent = await send_ad_messages(bot, chat_id, preview)
+        await remember_screen(chat_id, [message.message_id for message in sent])
     except TelegramBadRequest as e:
-        log.warning(f"[set_publish_time] Preview failed for {chat_id}: {e}")
-        await bot.send_message(chat_id, "Не получилось показать предпросмотр — проверьте фото и видео.")
+        log.warning(f"[show_preview] Preview failed for {chat_id}: {e}")
+        await bot.send_message(chat_id, "Не получилось показать предпросмотр. Проверьте фото и видео.")
 
-    when = "сразу" if publish_at - now < PUBLISH_NOW_WINDOW else format_dt(publish_at, config.TIMEZONE)
-    await bot.send_message(
+    publish_at = datetime.fromisoformat(data["publish_at"])
+    when = "сразу" if publish_at - time_pick.now() < PUBLISH_NOW_WINDOW else format_dt(publish_at, config.TIMEZONE)
+    stars = await post_cost(chat_id, active_days)
+    question = await bot.send_message(
         chat_id,
-        f"👆 Так будет выглядеть пост.\n\n"
+        "👆 <b>Так пост будет выглядеть в канале.</b>\n\n"
         f"🕓 Публикация: <b>{when}</b>\n"
-        f"📆 В подборках: {config.AD_ACTIVE_DAYS} дн. после публикации\n\n"
-        "Всё верно?",
-        reply_markup=UserIKB.confirm_ad(),
+        f"📆 В подборках: <b>{active_days} дн.</b>\n"
+        + (f"⭐ Стоимость: <b>{stars}</b>\n" if stars else "")
+        + "\nВсё верно?",
+        reply_markup=UserIKB.confirm_ad(stars),
     )
-
-
-@router.callback_query(AdAdd.wait_publish_date, StepCb.filter(F.step.in_({"publish_now", "publish_1h", "publish_tomorrow"})))
-async def publish_time_button(query: CallbackQuery, callback_data: StepCb, state: FSMContext, bot: Bot) -> None:
-    now = _now()
-    if callback_data.step == "publish_now":
-        publish_at = now
-    elif callback_data.step == "publish_1h":
-        publish_at = now + timedelta(hours=1)
-    else:
-        tomorrow = now.astimezone(config.TIMEZONE) + timedelta(days=1)
-        publish_at = tomorrow.replace(hour=10, minute=0, second=0, microsecond=0)
-
-    await set_publish_time(query, state, bot, publish_at)
-
-
-@router.message(AdAdd.wait_publish_date, F.text)
-async def publish_time_text(message: Message, state: FSMContext, bot: Bot) -> None:
-    publish_at = parse_publish_time(message.text, _now(), config.TIMEZONE)
-    if publish_at is None:
-        await message.answer(
-            "Не понял дату. Напишите, например, <code>25.12 18:30</code> или <code>18:30</code>.",
-            reply_markup=UserIKB.publish_time(),
-        )
-        return
-
-    await set_publish_time(message, state, bot, publish_at)
+    await remember_screen(chat_id, [question.message_id])
 
 
 '''------------------------------------------------ Confirm ------------------------------------------------'''
@@ -441,52 +502,28 @@ async def confirm_ad(query: CallbackQuery, state: FSMContext, bot: Bot) -> None:
     data = await state.get_data()
     user = query.from_user
     await state.clear()
+    with contextlib.suppress(TelegramBadRequest):  # the press may be too old to answer
+        await query.answer()
+    if "active_days" not in data:  # a double tap, or a draft started before the bot was updated
+        return
 
-    with contextlib.suppress(TelegramBadRequest):
-        await query.message.edit_reply_markup(reply_markup=None)
+    # The preview and the question go away: the post itself is in the channel, or in "🕓 Ожидают"
+    await clear_screen(bot, user.id)
 
     await upsert_user(user.id, user.username, user.first_name)
 
-    if not await pay_for_ad(bot, user.id, data):
-        await edit_text(query, "Оплата не прошла — пост не создан.", UserIKB.back_to_menu(), "confirm_ad")
+    if is_later(data) and await waiting_limit_reached(user.id):
+        await query.message.answer(waiting_limit_text(await max_waiting_posts(user.id)), reply_markup=UserIKB.back_to_menu())
         return
 
-    publish_at = datetime.fromisoformat(data["publish_at"])
+    if stars := await post_cost(user.id, data["active_days"]):
+        # The post is created after the payment, see services/payments.py
+        await send_post_invoice(bot, user.id, data, stars)
+        return
+
     try:
-        ad_id = await create_scheduled_ad(
-            owner_telegram_id=user.id,
-            category_id=data["category_id"],
-            description=data["description"],
-            price=data["price"],
-            publish_at=publish_at,
-            tag_ids=[int(tag_id) for tag_id in data.get("tags", {})],
-            new_tag_names=data.get("new_tags", []),
-            media=[tuple(item) for item in data.get("media", [])],
-        )
-    except UniqueViolationError:
-        await query.message.answer(
-            "У вас уже есть пост, который ждёт публикации — новый не создан.",
-            reply_markup=UserIKB.back_to_menu(),
-        )
-        await query.answer()
+        ad_id = await create_from_draft(user.id, data)
+    except TooManyWaitingPosts:  # two posts confirmed at once
+        await query.message.answer(waiting_limit_text(await max_waiting_posts(user.id)), reply_markup=UserIKB.back_to_menu())
         return
-
-    await query.answer()
-
-    if publish_at - _now() < PUBLISH_NOW_WINDOW:
-        await query.message.answer("⏳ Публикую пост…")
-        # publish_ad tells the user the result itself
-        if not await publish_ad(ad_id):
-            await query.message.answer(
-                "Сейчас не получилось опубликовать пост — бот попробует ещё раз в ближайшие минуты.",
-                reply_markup=UserIKB.back_to_menu(),
-            )
-        return
-
-    schedule_publish(ad_id, publish_at)
-    await query.message.answer(
-        f"🕓 <b>Пост #{ad_id} будет опубликован {format_dt(publish_at, config.TIMEZONE)}.</b>\n\n"
-        "Бот пришлёт уведомление. До публикации новый пост создать нельзя, "
-        "но этот можно удалить в «🗂 Мои посты».",
-        reply_markup=UserIKB.back_to_menu(),
-    )
+    await launch(bot, user.id, ad_id, datetime.fromisoformat(data["publish_at"]))

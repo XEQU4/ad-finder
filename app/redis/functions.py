@@ -93,9 +93,62 @@ async def take_media(user_id: int) -> list[tuple[str, str]]:
 
 
 async def clear_media(user_id: int) -> None:
-    await redis_client.delete(_media_key(user_id))
+    """Forget the draft's photos, videos and caption."""
+    await redis_client.delete(_media_key(user_id), _caption_key(user_id))
 
 
 async def first_time(key: str, ttl: int) -> bool:
     """True only for the first call with this key within `ttl` seconds."""
     return bool(await redis_client.set(key, 1, ex=ttl, nx=True))
+
+
+def _caption_key(user_id: int) -> str:
+    return f"ad_caption:{user_id}"
+
+
+async def keep_caption(user_id: int, text: str) -> None:
+    """The first caption of the draft's photos becomes the post text (an album may have it on any item)."""
+    await redis_client.set(_caption_key(user_id), text, ex=MEDIA_TTL, nx=True)
+
+
+async def take_caption(user_id: int) -> str | None:
+    key = _caption_key(user_id)
+    text = await redis_client.get(key)
+    await redis_client.delete(key)
+    return text
+
+
+def _cooldown_key(user_id: int) -> str:
+    return f"select_cooldown:{user_id}"
+
+
+async def start_cooldown(user_id: int, until: str, seconds: int) -> None:
+    await redis_client.set(_cooldown_key(user_id), until, ex=seconds)
+
+
+async def cooldown_until(user_id: int) -> str | None:
+    """ISO time when the user can make the next selection, or None if they can now."""
+    return await redis_client.get(_cooldown_key(user_id))
+
+
+async def reset_cooldown(user_id: int) -> None:
+    await redis_client.delete(_cooldown_key(user_id))
+
+
+def _screen_key(user_id: int) -> str:
+    return f"screen_msgs:{user_id}"
+
+
+async def remember_screen(user_id: int, message_ids: list[int]) -> None:
+    """Messages of a screen made of several messages (e.g. post cards): deleted when the user moves on."""
+    key = _screen_key(user_id)
+    for message_id in message_ids:
+        await redis_client.rpush(key, message_id)
+    await redis_client.expire(key, 48 * 60 * 60)
+
+
+async def take_screen(user_id: int) -> list[int]:
+    key = _screen_key(user_id)
+    ids = await redis_client.lrange(key, 0, -1)
+    await redis_client.delete(key)
+    return [int(message_id) for message_id in ids]

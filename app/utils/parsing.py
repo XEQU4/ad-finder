@@ -7,7 +7,7 @@ TAG_MAX_LEN = 30
 MAX_PRICE = 1_000_000_000_000
 
 _PRICE_JUNK_RE = re.compile(r"[\s_'’.,]|руб(лей|ля|ль)?\.?|р\.?$|₽", re.IGNORECASE)
-_TAG_SPLIT_RE = re.compile(r"[,;\n]+")
+_TAG_SPLIT_RE = re.compile(r"[\s,;#]+")
 _TAG_BAD_CHARS_RE = re.compile(r"[^\w]+")
 
 
@@ -94,7 +94,8 @@ def normalize_tag(text: str) -> str | None:
 
 def parse_tags_input(text: str) -> tuple[list[str], list[str]]:
     """
-    Split user input "красное, легковое; #седан" into normalized tags.
+    Split user input "#красное легковое, левый_руль" into normalized tags, like hashtags: a tag of
+    two words is written with "_".
 
     :return: (valid unique tags in input order, rejected raw parts)
     """
@@ -148,6 +149,13 @@ def parse_publish_time(text: str, now: datetime, tz: tzinfo) -> datetime | None:
     if parsed <= local_now:
         parsed += timedelta(days=1)
     return parsed
+
+
+def parse_days(text: str, max_days: int) -> int | None:
+    """"10", "10 дней", "10 дн." -> 10. Returns None if it is not a number from 1 to max_days."""
+    match = re.fullmatch(r"([0-9]{1,4})\s*(?:д|дн|день|дня|дней)?\.?", text.strip().lower())
+    days = int(match.group(1)) if match else 0
+    return days if 1 <= days <= max_days else None
 
 
 def format_dt(dt: datetime, tz: tzinfo) -> str:

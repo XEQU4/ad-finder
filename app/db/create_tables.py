@@ -65,11 +65,11 @@ CREATE TABLE IF NOT EXISTS ad_media (
     PRIMARY KEY (ad_id, position)
 );
 
--- One group per user: posts picked by the filter are sent there
+-- Groups of users: selections of posts are sent there
 CREATE TABLE IF NOT EXISTS telegram_groups (
     group_id            BIGINT PRIMARY KEY,
     title               TEXT,
-    owner_telegram_id   BIGINT NOT NULL UNIQUE REFERENCES users(telegram_id) ON DELETE CASCADE,
+    owner_telegram_id   BIGINT NOT NULL REFERENCES users(telegram_id) ON DELETE CASCADE,
     created_at          TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
@@ -81,10 +81,6 @@ CREATE TABLE IF NOT EXISTS group_sent_ads (
     PRIMARY KEY (group_id, ad_id)
 );
 
--- A user can have only one post waiting for publication (anti-spam rule from the brief)
-CREATE UNIQUE INDEX IF NOT EXISTS uq_ads_one_scheduled_per_user
-    ON advertisements (owner_telegram_id) WHERE status = 'scheduled';
-
 CREATE INDEX IF NOT EXISTS idx_ads_active_category_price
     ON advertisements (category_id, price) WHERE status = 'active';
 CREATE INDEX IF NOT EXISTS idx_ads_owner ON advertisements (owner_telegram_id, created_at DESC);
@@ -92,6 +88,64 @@ CREATE INDEX IF NOT EXISTS idx_ad_tags_tag ON ad_tags (tag_id);
 
 -- Added later: every message of a published album
 ALTER TABLE advertisements ADD COLUMN IF NOT EXISTS channel_message_ids BIGINT[];
+
+-- Added later: how many days the author chose to show the post (NULL for old posts: AD_ACTIVE_DAYS is used)
+ALTER TABLE advertisements ADD COLUMN IF NOT EXISTS active_days INT;
+ALTER TABLE advertisements ADD COLUMN IF NOT EXISTS contact TEXT;
+
+-- Added later: any number of posts can wait for publication, and a user can have many groups
+DROP INDEX IF EXISTS uq_ads_one_scheduled_per_user;
+ALTER TABLE telegram_groups DROP CONSTRAINT IF EXISTS telegram_groups_owner_telegram_id_key;
+ALTER TABLE telegram_groups ADD COLUMN IF NOT EXISTS is_enabled BOOLEAN NOT NULL DEFAULT TRUE;
+CREATE INDEX IF NOT EXISTS idx_groups_owner ON telegram_groups (owner_telegram_id);
+CREATE INDEX IF NOT EXISTS idx_ads_scheduled ON advertisements (owner_telegram_id, publish_at) WHERE status = 'scheduled';
+
+-- Automatic selection: new matching posts go to the user's groups right after publication
+ALTER TABLE users ADD COLUMN IF NOT EXISTS auto_since TIMESTAMPTZ;
+
+-- Every group the bot is in, linked or not: "Обновить" in the bot links the ones where the user is an admin
+CREATE TABLE IF NOT EXISTS bot_groups (
+    group_id            BIGINT PRIMARY KEY,
+    title               TEXT,
+    added_by            BIGINT,
+    updated_at          TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- Filters of selections: group_id NULL is the user's common filter, otherwise the group's own one
+CREATE TABLE IF NOT EXISTS group_filters (
+    id                  SERIAL PRIMARY KEY,
+    owner_telegram_id   BIGINT NOT NULL REFERENCES users(telegram_id) ON DELETE CASCADE,
+    group_id            BIGINT REFERENCES telegram_groups(group_id) ON DELETE CASCADE ON UPDATE CASCADE,
+    category_id         INT NOT NULL REFERENCES categories(id) ON DELETE CASCADE,
+    tag_ids             INT[] NOT NULL DEFAULT '{}',
+    min_price           BIGINT,
+    max_price           BIGINT,
+    UNIQUE NULLS NOT DISTINCT (owner_telegram_id, group_id)
+);
+
+-- Replaced by group_filters before it was ever released
+DROP TABLE IF EXISTS auto_filters;
+
+-- Admins added by the owner in the bot: categories, logs, free posts, no pause between selections
+CREATE TABLE IF NOT EXISTS admins (
+    telegram_id         BIGINT PRIMARY KEY,
+    added_by            BIGINT,
+    created_at          TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- Payments in Telegram Stars. ad_id has no foreign key: the record must outlive a deleted post
+CREATE TABLE IF NOT EXISTS payments (
+    id                  SERIAL PRIMARY KEY,
+    user_id             BIGINT NOT NULL,
+    stars               INT NOT NULL CHECK (stars > 0),
+    draft               JSONB NOT NULL,
+    status              TEXT NOT NULL DEFAULT 'pending'
+                        CHECK (status IN ('pending', 'paid', 'done', 'refunding', 'refunded')),
+    charge_id           TEXT UNIQUE,
+    ad_id               INT,
+    created_at          TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_payments_ad ON payments (ad_id);
 """
 
 

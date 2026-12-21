@@ -2,8 +2,8 @@ from aiogram import Dispatcher, F, Router
 from aiogram.enums import ChatType
 from aiogram.types import Message
 
-from app.handlers import ad_create, ad_filter, common, groups, my_ads
-from app.handlers.owner import categories
+from app.handlers import ad_create, ad_filter, common, groups, logs, my_posts, payments
+from app.handlers.owner import admins, categories
 
 fallback_router = Router()
 
@@ -22,12 +22,19 @@ async def connect_routers(dp: Dispatcher) -> None:
     # Commands, main menu and cancel
     dp.include_router(common.router)
 
-    # Owner
+    # /logs works in the middle of any dialog
+    dp.include_router(logs.router)
+
+    # Payments: before the dialogs, which would take the payment message for an answer
+    dp.include_router(payments.router)
+
+    # Owner and admins
+    dp.include_router(admins.router)
     dp.include_router(categories.router)
 
     # Users
     dp.include_router(ad_create.router)
-    dp.include_router(my_ads.router)
+    dp.include_router(my_posts.router)
     dp.include_router(groups.router)
     dp.include_router(ad_filter.router)
 
