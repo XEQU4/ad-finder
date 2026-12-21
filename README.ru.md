@@ -17,17 +17,24 @@ Telegram-бот для канала объявлений. Пользовател
 
 <p align="center">
   <img src="docs/screenshots/01-menu.jpg" width="32%" alt="Main menu">
+  <img src="docs/screenshots/06-tags.jpg" width="32%" alt="Choosing tags">
   <img src="docs/screenshots/02-post-preview.jpg" width="32%" alt="Post preview">
-  <img src="docs/screenshots/03-channel-post.jpg" width="32%" alt="Post in the channel">
 </p>
-<p align="center"><sub>Главное меню · предпросмотр поста · пост в канале</sub></p>
+<p align="center"><sub>Главное меню · теги нового поста · предпросмотр</sub></p>
 
 <p align="center">
-  <img src="docs/screenshots/04-my-posts.jpg" width="32%" alt="My posts">
-  <img src="docs/screenshots/05-filter-tags.jpg" width="32%" alt="Choosing tags for a selection">
-  <img src="docs/screenshots/07-group-selection.jpg" width="32%" alt="Selection delivered to a group">
+  <img src="docs/screenshots/07-time.jpg" width="32%" alt="Publication time">
+  <img src="docs/screenshots/04-waiting.jpg" width="32%" alt="Waiting posts">
+  <img src="docs/screenshots/03-channel-post.jpg" width="32%" alt="Post in the channel">
 </p>
-<p align="center"><sub>Мои посты · выбор тегов для подборки · подборка в группе клиента</sub></p>
+<p align="center"><sub>Время публикации · ожидающие посты · пост в канале</sub></p>
+
+<p align="center">
+  <img src="docs/screenshots/05-groups.jpg" width="32%" alt="My groups">
+  <img src="docs/screenshots/08-selection.jpg" width="32%" alt="Choosing groups for a selection">
+  <img src="docs/screenshots/09-group-post.jpg" width="32%" alt="A post delivered to a group">
+</p>
+<p align="center"><sub>Мои группы · выбор групп для подборки · пост, пришедший в группу</sub></p>
 
 ## Как это работает
 
