@@ -72,6 +72,10 @@ async def create_start(query: CallbackQuery, state: FSMContext) -> None:
     await state.clear()
     await clear_media(query.from_user.id)
 
+    if config.CHANNEL is None:
+        await edit_text(query, "Канал для постов пока не подключён. Загляните позже.", UserIKB.back_to_menu())
+        return
+
     categories = await get_active_categories()
     if not categories:
         await edit_text(query, "Категорий пока нет: их добавляет администратор. Загляните позже.", UserIKB.back_to_menu())

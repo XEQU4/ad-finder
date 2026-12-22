@@ -83,6 +83,8 @@ The owner (`OWNER` in `.env`) adds admins in **👥 Админы** by ID or a fo
 
 In **📣 Канал** the owner changes the channel for posts: add the bot to the new channel as an admin with the right to post, then send its @username, a link or a forwarded post. The bot checks its rights first. Waiting posts go to the new channel, published ones stay in the old one. The choice is saved in the database and wins over `CHANNEL` in `.env`.
 
+**Handing the bot over:** **👥 Админы → 🔑 Передать бота**, the new owner's ID and a confirmation. The new owner gets a clean bot: posts, categories, users, groups and admins are wiped, the bot leaves the old channel and groups, and `/logs` shows nothing from before. Stars for paid posts that were not published yet are returned. `OWNER`, `ADMINS` and `CHANNEL` in `.env` are ignored from then on, until `OWNER` is changed there. The bot's account is transferred separately in @BotFather.
+
 All limits above (days, 20 posts, 10 minutes, 10/5 tags, 10 media) can be changed in `.env`.
 
 ### Logs
@@ -139,6 +141,7 @@ Tables are created automatically on the first start.
 | `POSTGRES_URL` | — | `postgres://user:password@host:5432/db` |
 | `REDIS_URL` | — | Redis for FSM state and post drafts |
 | `REDIS_URL_SCHEDULER` | — | Redis database for scheduled jobs |
+| `SUPPORT` | — | Telegram ID of the tech support: an admin from the first start, also after the bot is handed over. The owner sees it among the admins and can remove it |
 | `ADMINS` | — | Telegram IDs of admins, separated by commas (not needed for the owner); others are added in the bot |
 | `TIMEZONE` | `Europe/Moscow` | Time zone for dates users type and see |
 | `MAX_ACTIVE_DAYS` | `30` | The longest display period an author can choose |

@@ -150,7 +150,7 @@ def _dispatcher() -> Dispatcher:
 
 
 def test_routers_are_connected():
-    assert len(_dispatcher().sub_routers) == 11
+    assert len(_dispatcher().sub_routers) == 12
 
 
 @pytest.fixture

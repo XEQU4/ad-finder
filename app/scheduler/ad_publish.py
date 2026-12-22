@@ -41,6 +41,10 @@ async def publish_ad(ad_id: int) -> bool:
         log.info(f"[publish_ad] Ad {ad_id} is not waiting for publication, skipped")
         return False
 
+    if config.CHANNEL is None:
+        schedule_publish(ad_id, datetime.now(timezone.utc) + timedelta(minutes=PUBLISH_RETRY_MINUTES))
+        return False
+
     try:
         messages = await send_ad_messages(bot, config.CHANNEL, ad)
     except (TelegramBadRequest, TelegramForbiddenError) as e:

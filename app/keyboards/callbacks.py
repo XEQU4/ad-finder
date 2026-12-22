@@ -74,7 +74,7 @@ class SelCb(CallbackData, prefix="sel"):
 
 
 class AdminCb(CallbackData, prefix="adm"):
-    """action: add | del"""
+    """action: add | del | transfer | transfer_ok (user_id is the new owner)"""
     action: str
     user_id: int = 0
 

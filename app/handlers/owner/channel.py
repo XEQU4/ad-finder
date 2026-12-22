@@ -26,8 +26,11 @@ def _name(chat: ChatFullInfo) -> str:
 
 async def channel_screen(bot: Bot) -> tuple[str, object]:
     try:
-        chat = await check_channel(bot, config.CHANNEL)
-        status = f"Посты выходят в канале {_name(chat)}."
+        if config.CHANNEL is None:
+            status = "Канал пока не подключён, поэтому посты создавать нельзя."
+        else:
+            chat = await check_channel(bot, config.CHANNEL)
+            status = f"Посты выходят в канале {_name(chat)}."
     except ChannelError as e:
         status = f"⚠️ Сейчас: <code>{html.escape(str(config.CHANNEL))}</code>\n{e}"
     text = (

@@ -1,4 +1,5 @@
 """Stand-ins for Telegram and Redis used by the tests."""
+import fnmatch
 from datetime import datetime, timezone
 
 from aiogram import Bot
@@ -42,6 +43,7 @@ class FakeSession(BaseSession):
                 if method.chat_id in (chat_id, f"@{info.get('username')}"):
                     return ChatFullInfo(
                         id=chat_id, type=info.get("type", "channel"), title=f"Канал <{chat_id}>", username=info.get("username"),
+                        first_name="<Имя>" if info.get("type") == "private" else None,
                         accent_color_id=0, max_reaction_count=1,
                         accepted_gift_types=dict.fromkeys(
                             ("unlimited_gifts", "limited_gifts", "unique_gifts", "premium_subscription", "gifts_from_channels"), False,
@@ -117,6 +119,10 @@ class FakeRedis:
         for key in keys:
             self.lists.pop(key, None)
             self.keys.pop(key, None)
+
+    async def scan_iter(self, match, count=None):
+        for key in [k for k in (*self.lists, *self.keys) if fnmatch.fnmatch(k, match)]:
+            yield key
 
     async def get(self, key):
         return self.keys.get(key)

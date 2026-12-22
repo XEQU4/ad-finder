@@ -328,12 +328,20 @@ class OwnerIKB:
                 button("Удалить", AdminCb(action="del", user_id=admin["telegram_id"]), RED),
             ])
         rows.append([button("➕ Добавить админа", AdminCb(action="add"), BLUE)])
+        rows.append([button("🔑 Передать бота", AdminCb(action="transfer"))])
         rows.append([menu_button()])
         return markup(*rows)
 
     @staticmethod
     def back_to_admins() -> InlineKeyboardMarkup:
         return markup([button("◀️ К админам", MenuCb(action="admins"))])
+
+    @staticmethod
+    def transfer_confirm(user_id: int) -> InlineKeyboardMarkup:
+        return markup([
+            button("Отменить", MenuCb(action="admins")),
+            button("Передать", AdminCb(action="transfer_ok", user_id=user_id), RED),
+        ])
 
     @staticmethod
     def channel() -> InlineKeyboardMarkup:

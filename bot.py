@@ -20,8 +20,10 @@ from app.scheduler.ad_publish import restore_jobs
 from app.scheduler.startup import scheduler, start_scheduler
 from app.services.auto_delivery import restore_deliveries
 from app.services.channel import load_channel
+from app.services.ownership import load_owner
 from app.services.payments import restore_payments
 from app.services.roles import seed_admins
+from app.services.support import seed_support
 
 # Initializing the Logger
 init_logging()
@@ -38,8 +40,10 @@ async def main() -> None:
                 raise RuntimeError("Database is not available")
 
             await create_tables()
+            await load_owner()
             await ensure_owner(config.OWNER)
             await seed_admins()
+            await seed_support()
             await load_channel()
         except BaseException:
             log.critical("DATA BASE IS NOT CONNECTED, SO PROCESS WILL BE STOPPED!")

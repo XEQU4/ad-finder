@@ -133,6 +133,11 @@ async def _finish_refund(bot: Bot, payment: dict) -> bool:
     return True
 
 
+async def finish_refunds(bot: Bot) -> None:
+    for payment in await payments_db.get_payments_by_status("refunding"):
+        await _finish_refund(bot, payment)
+
+
 async def _return_stars(bot: Bot, user_id: int, charge_id: str) -> bool:
     try:
         await bot.refund_star_payment(user_id=user_id, telegram_payment_charge_id=charge_id)
@@ -154,7 +159,6 @@ async def _return_stars(bot: Bot, user_id: int, charge_id: str) -> bool:
 
 async def restore_payments(bot: Bot) -> None:
     """Finish what a restart interrupted: paid posts that were not created and refunds that were not sent."""
-    for payment in await payments_db.get_payments_by_status("refunding"):
-        await _finish_refund(bot, payment)
+    await finish_refunds(bot)
     for payment in await payments_db.get_payments_by_status("paid"):
         await create_paid_post(bot, payment)

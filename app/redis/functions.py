@@ -97,6 +97,13 @@ async def clear_media(user_id: int) -> None:
     await redis_client.delete(_media_key(user_id), _caption_key(user_id))
 
 
+async def forget_everything() -> None:
+    """Drafts, dialogs and pauses of all users: the bot starts over with a new owner."""
+    for pattern in ("ad_media:*", "ad_caption:*", "select_cooldown:*", "screen_msgs:*", "auto_failed:*", "fsm:*"):
+        async for key in redis_client.scan_iter(match=pattern, count=500):
+            await redis_client.delete(key)
+
+
 async def first_time(key: str, ttl: int) -> bool:
     """True only for the first call with this key within `ttl` seconds."""
     return bool(await redis_client.set(key, 1, ex=ttl, nx=True))

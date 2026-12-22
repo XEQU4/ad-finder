@@ -1,4 +1,5 @@
 import os
+from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from aiogram.types import BotCommand
@@ -57,6 +58,7 @@ class Config:
     """
     Loads environment variables and stores bot configuration. All limits can be changed in .env:
         ADMINS                  Telegram IDs that start as admins (the owner adds more in the bot)
+        SUPPORT                 Telegram ID of the tech support: an admin the owner sees and can remove
         MAX_ACTIVE_DAYS         the longest display period an author can choose
         AD_ACTIVE_DAYS          display period of old posts, created before authors could choose it
         POST_PRICE_STARS        price of one day of display in Telegram Stars (0: posts are free)
@@ -73,10 +75,15 @@ class Config:
         load_dotenv()
 
         self.OWNER: int = int(_required("OWNER"))
+        # The owner can hand the bot over in the bot: OWNER is then replaced on start (services/ownership.py)
+        self.ENV_OWNER: int = self.OWNER
+        # /logs never shows anything older: logs of the previous owner
+        self.LOGS_SINCE: datetime | None = None
         self.ADMINS: set[int] = _ids_env("ADMINS")
+        self.SUPPORT: int | None = _int_env("SUPPORT", 0) or None
         # The owner can choose another channel in the bot: CHANNEL is then replaced on start (services/channel.py)
         self.ENV_CHANNEL: int | str = normalize_chat_id(_required("CHANNEL"))
-        self.CHANNEL: int | str = self.ENV_CHANNEL
+        self.CHANNEL: int | str | None = self.ENV_CHANNEL  # None: a new owner has not chosen a channel yet
         self.BOT_TOKEN: str = _required("BOT_TOKEN")
         self.POSTGRES_URL: str = _required("POSTGRES_URL")
         self.REDIS_URL: str = _required("REDIS_URL")

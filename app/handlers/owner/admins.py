@@ -1,7 +1,7 @@
 """The owner adds and removes admins: people who manage categories, get /logs and post for free."""
 import html
 
-from aiogram import F, Router
+from aiogram import Bot, F, Router
 from aiogram.enums import ChatType
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
@@ -11,6 +11,7 @@ from app.db.users import add_admin, get_admins, remove_admin
 from app.filters.chat_filters import IsOwner
 from app.keyboards.callbacks import AdminCb, MenuCb
 from app.keyboards.user_ikb import OwnerIKB
+from app.services.support import support_contact
 from app.utils.fsm import AdminAdd
 from app.utils.text import edit_text
 
@@ -19,7 +20,7 @@ router.message.filter(F.chat.type == ChatType.PRIVATE, IsOwner())
 router.callback_query.filter(F.message.chat.type == ChatType.PRIVATE, IsOwner())
 
 
-async def admins_screen() -> tuple[str, object]:
+async def admins_screen(bot: Bot) -> tuple[str, object]:
     admins = await get_admins()
     text = (
         "<b>👥 Админы</b>\n\n"
@@ -30,13 +31,18 @@ async def admins_screen() -> tuple[str, object]:
     )
     if config.ADMINS - {config.OWNER}:
         text += "\n\nАдмины из ADMINS в .env добавляются заново при каждом запуске."
+    if config.SUPPORT in {admin["telegram_id"] for admin in admins}:
+        text += (
+            f"\n\n🛠 Техподдержка: {await support_contact(bot)} (ID <code>{config.SUPPORT}</code>). "
+            "Если удалить, доступа не останется."
+        )
     return text, OwnerIKB.admins(admins)
 
 
 @router.callback_query(MenuCb.filter(F.action == "admins"))
-async def admins_menu(query: CallbackQuery, state: FSMContext) -> None:
+async def admins_menu(query: CallbackQuery, state: FSMContext, bot: Bot) -> None:
     await state.clear()
-    await edit_text(query, *await admins_screen())
+    await edit_text(query, *await admins_screen(bot))
 
 
 @router.callback_query(AdminCb.filter(F.action == "add"))
@@ -51,7 +57,7 @@ async def add_start(query: CallbackQuery, state: FSMContext) -> None:
 
 
 @router.message(AdminAdd.wait_user)
-async def add_admin_message(message: Message, state: FSMContext) -> None:
+async def add_admin_message(message: Message, state: FSMContext, bot: Bot) -> None:
     origin = message.forward_origin
     if origin is not None:
         user = getattr(origin, "sender_user", None)
@@ -74,15 +80,15 @@ async def add_admin_message(message: Message, state: FSMContext) -> None:
         note = f"✅ {html.escape(name)} теперь админ."
     else:
         note = f"{html.escape(name)} уже админ."
-    text, keyboard = await admins_screen()
+    text, keyboard = await admins_screen(bot)
     await message.answer(f"{note}\n\n{text}", reply_markup=keyboard)
 
 
 @router.callback_query(AdminCb.filter(F.action == "del"))
-async def delete_admin(query: CallbackQuery, callback_data: AdminCb) -> None:
+async def delete_admin(query: CallbackQuery, callback_data: AdminCb, bot: Bot) -> None:
     if callback_data.user_id in config.ADMINS:
         await query.answer("Этот админ задан в .env (ADMINS): уберите его оттуда и перезапустите бота", show_alert=True)
         return
     await remove_admin(callback_data.user_id)
     await query.answer("Админ удалён")
-    await edit_text(query, *await admins_screen())
+    await edit_text(query, *await admins_screen(bot))
