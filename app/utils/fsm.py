@@ -9,6 +9,10 @@ class AdminAdd(StatesGroup):
     wait_user = State()
 
 
+class ChannelEdit(StatesGroup):
+    wait_channel = State()
+
+
 class AdAdd(StatesGroup):
     wait_category = State()
     wait_content = State()

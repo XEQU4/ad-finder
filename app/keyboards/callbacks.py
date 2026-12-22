@@ -2,7 +2,7 @@ from aiogram.filters.callback_data import CallbackData
 
 
 class MenuCb(CallbackData, prefix="menu"):
-    """action: main | create | waiting | published | groups | select | help | categories | admins"""
+    """action: main | create | waiting | published | groups | select | help | categories | admins | channel"""
     action: str
 
 
@@ -77,6 +77,11 @@ class AdminCb(CallbackData, prefix="adm"):
     """action: add | del"""
     action: str
     user_id: int = 0
+
+
+class ChannelCb(CallbackData, prefix="chan"):
+    """action: change"""
+    action: str
 
 
 class OwnerCatCb(CallbackData, prefix="ocat"):

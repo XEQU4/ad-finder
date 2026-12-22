@@ -3,7 +3,7 @@ from aiogram.enums import ChatType
 from aiogram.types import Message
 
 from app.handlers import ad_create, ad_filter, common, groups, logs, my_posts, payments
-from app.handlers.owner import admins, categories
+from app.handlers.owner import admins, categories, channel
 
 fallback_router = Router()
 
@@ -31,6 +31,7 @@ async def connect_routers(dp: Dispatcher) -> None:
     # Owner and admins
     dp.include_router(admins.router)
     dp.include_router(categories.router)
+    dp.include_router(channel.router)
 
     # Users
     dp.include_router(ad_create.router)

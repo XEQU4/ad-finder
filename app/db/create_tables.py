@@ -146,6 +146,15 @@ CREATE TABLE IF NOT EXISTS payments (
     created_at          TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS idx_payments_ad ON payments (ad_id);
+
+-- Settings the owner changed in the bot, they win over .env
+CREATE TABLE IF NOT EXISTS settings (
+    key                 TEXT PRIMARY KEY,
+    value               TEXT NOT NULL
+);
+
+-- Added later: the channel the post was published to (NULL for old posts: CHANNEL from .env)
+ALTER TABLE advertisements ADD COLUMN IF NOT EXISTS channel_id BIGINT;
 """
 
 

@@ -21,6 +21,7 @@ from aiogram.types import (
     ChatMemberMember,
     ChatMemberUpdated,
     Message,
+    MessageOriginChannel,
     PhotoSize,
     PreCheckoutQuery,
     SuccessfulPayment,
@@ -39,11 +40,11 @@ from app.db.create_tables import create_tables
 from app.db.pool import db
 from app.handlers import ad_filter, connect_routers, logs
 from app.keyboards.callbacks import (
-    AdminCb, CategoryCb, DaysCb, FilterCb, GroupCb, MenuCb, MyAdCb, OwnerCatCb, SelCb, StepCb, TagCb, TimeCb, WaitCb,
+    AdminCb, CategoryCb, ChannelCb, DaysCb, FilterCb, GroupCb, MenuCb, MyAdCb, OwnerCatCb, SelCb, StepCb, TagCb, TimeCb, WaitCb,
 )
 from app.redis import functions as redis_functions
 from app.scheduler import ad_publish
-from app.services import auto_delivery, payments, posts, publishing, roles
+from app.services import auto_delivery, channel, payments, posts, publishing, roles
 from tests.fakes import BOT_USER, FakeRedis, make_bot
 
 TEST_URL = os.getenv("TEST_POSTGRES_URL")
@@ -149,7 +150,7 @@ def _dispatcher() -> Dispatcher:
 
 
 def test_routers_are_connected():
-    assert len(_dispatcher().sub_routers) == 10
+    assert len(_dispatcher().sub_routers) == 11
 
 
 @pytest.fixture
@@ -682,5 +683,71 @@ def test_user_limits(tg, monkeypatch):
         await tg.add_bot_to_group(SELLER, -1009002, "А")
         await tg.add_bot_to_group(SELLER, -1009003, "Б")
         assert len(await groups_db.get_user_groups(SELLER)) == 2
+
+    run(scenario)
+
+
+def test_owner_changes_channel(tg, monkeypatch):
+    old, new, private = config.CHANNEL, -1002000000001, -1002000000002
+    monkeypatch.setattr(config, "CHANNEL", old)  # restored after the test
+    tg.session.channels = {
+        old: {},
+        new: {"username": "new_channel"},
+        private: {"can_post": False},
+        -1002000000003: {"username": "some_group", "type": "supergroup"},
+    }
+
+    async def scenario():
+        category, tag = await _prepare()
+        await _new_post(tg, category, tag)
+        first = (await ads_db.get_user_ads(SELLER))[0]
+        assert first["channel_id"] == old
+        await _new_post(tg, category, tag, when="later")
+        waiting = (await ads_db.get_scheduled_ads(SELLER))[0]
+
+        # Only the owner can do it, an admin can't
+        await users_db.add_admin(CLIENT, OWNER)
+        await tg.press(CLIENT, MenuCb(action="channel"))
+        await tg.press(CLIENT, ChannelCb(action="change"))
+        await tg.text(CLIENT, "@new_channel")
+        assert config.CHANNEL == old
+
+        await tg.press(OWNER, MenuCb(action="channel"))
+        assert "Канал &lt;" in tg.last_text_to(OWNER)
+        await tg.press(OWNER, ChannelCb(action="change"))
+        for wrong, answer in (
+            ("что-то", "Не понял адрес"),
+            ("https://t.me/+AbCdEf123", "Не понял адрес"),
+            ("@unknown_channel", "Не вижу такой канал"),
+            ("@some_group", "Это не канал"),
+            (str(private), "не может публиковать"),
+        ):
+            await tg.text(OWNER, wrong)
+            assert answer in tg.last_text_to(OWNER), wrong
+            assert config.CHANNEL == old
+
+        await tg.text(OWNER, "https://t.me/new_channel/15")
+        assert "✅" in tg.last_text_to(OWNER) and config.CHANNEL == new
+
+        # The waiting post goes to the new channel, the old one is deleted from the old channel
+        await ad_publish.publish_ad(waiting["id"])
+        assert (await ads_db.get_ad(waiting["id"]))["channel_id"] == new
+        for ad_id in (first["id"], waiting["id"]):
+            await tg.press(SELLER, MyAdCb(action="stop_ok", ad_id=ad_id))
+        assert [d.chat_id for d in tg.session.sent(DeleteMessages) if d.chat_id != SELLER] == [old, new]
+
+        # The choice survives a restart
+        config.CHANNEL = old
+        await channel.load_channel()
+        assert config.CHANNEL == new
+
+        # A private channel: by a forwarded post
+        tg.session.channels[private]["can_post"] = True
+        await tg.press(OWNER, ChannelCb(action="change"))
+        origin = MessageOriginChannel(
+            date=datetime.now(timezone.utc), chat=Chat(id=private, type="channel", title="P"), message_id=3,
+        )
+        await tg._feed(message=tg._message(OWNER, text="пост", forward_origin=origin))
+        assert config.CHANNEL == private
 
     run(scenario)

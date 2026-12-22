@@ -81,6 +81,8 @@ One selection per **10 minutes**. If nothing was sent, the attempt does not coun
 
 The owner (`OWNER` in `.env`) adds admins in **👥 Админы** by ID or a forwarded message, and removes them. Admins differ from regular users only in posting for free and having no limit on waiting posts; they also manage categories and get logs. Only the owner sees the "👥 Админы" button. Admins can also be set in `.env` (`ADMINS`).
 
+In **📣 Канал** the owner changes the channel for posts: add the bot to the new channel as an admin with the right to post, then send its @username, a link or a forwarded post. The bot checks its rights first. Waiting posts go to the new channel, published ones stay in the old one. The choice is saved in the database and wins over `CHANNEL` in `.env`.
+
 All limits above (days, 20 posts, 10 minutes, 10/5 tags, 10 media) can be changed in `.env`.
 
 ### Logs
@@ -133,7 +135,7 @@ Tables are created automatically on the first start.
 | --- | --- | --- |
 | `BOT_TOKEN` | — | Token from @BotFather |
 | `OWNER` | — | Telegram ID of the owner |
-| `CHANNEL` | — | Channel for posts: `@username` or ID |
+| `CHANNEL` | — | Channel for posts: `@username` or ID; the owner can change it in the bot |
 | `POSTGRES_URL` | — | `postgres://user:password@host:5432/db` |
 | `REDIS_URL` | — | Redis for FSM state and post drafts |
 | `REDIS_URL_SCHEDULER` | — | Redis database for scheduled jobs |

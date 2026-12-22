@@ -10,6 +10,7 @@ from app.config import config
 from app.keyboards.callbacks import (
     AdminCb,
     CategoryCb,
+    ChannelCb,
     DaysCb,
     FilterCb,
     GroupCb,
@@ -92,6 +93,8 @@ class UserIKB:
             if is_owner:
                 admin_row.append(button("👥 Админы", MenuCb(action="admins")))
             rows.append(admin_row)
+        if is_owner:
+            rows.append([button("📣 Канал", MenuCb(action="channel"))])
         rows.append([button("🔖 Справка", MenuCb(action="help"))])
         return markup(*rows)
 
@@ -331,6 +334,14 @@ class OwnerIKB:
     @staticmethod
     def back_to_admins() -> InlineKeyboardMarkup:
         return markup([button("◀️ К админам", MenuCb(action="admins"))])
+
+    @staticmethod
+    def channel() -> InlineKeyboardMarkup:
+        return markup([button("🔄 Сменить канал", ChannelCb(action="change"), BLUE)], [menu_button()])
+
+    @staticmethod
+    def back_to_channel() -> InlineKeyboardMarkup:
+        return markup([button("◀️ К каналу", MenuCb(action="channel"))])
 
 
 def format_when(dt: datetime) -> str:

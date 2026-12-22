@@ -49,7 +49,7 @@ async def _post(owner: int, category_id: int, price: int, tag_ids=(), new_tags=(
 
 
 async def _publish(ad_id: int, days: int = 7) -> None:
-    assert await ads.mark_published(ad_id, [100 + ad_id], NOW + timedelta(days=days))
+    assert await ads.mark_published(ad_id, -1001, [100 + ad_id], NOW + timedelta(days=days))
 
 
 def test_categories_and_owner():

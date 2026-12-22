@@ -19,6 +19,7 @@ from app.redis.redis_client import redis_client
 from app.scheduler.ad_publish import restore_jobs
 from app.scheduler.startup import scheduler, start_scheduler
 from app.services.auto_delivery import restore_deliveries
+from app.services.channel import load_channel
 from app.services.payments import restore_payments
 from app.services.roles import seed_admins
 
@@ -39,6 +40,7 @@ async def main() -> None:
             await create_tables()
             await ensure_owner(config.OWNER)
             await seed_admins()
+            await load_channel()
         except BaseException:
             log.critical("DATA BASE IS NOT CONNECTED, SO PROCESS WILL BE STOPPED!")
             raise

@@ -74,7 +74,9 @@ class Config:
 
         self.OWNER: int = int(_required("OWNER"))
         self.ADMINS: set[int] = _ids_env("ADMINS")
-        self.CHANNEL: int | str = normalize_chat_id(_required("CHANNEL"))
+        # The owner can choose another channel in the bot: CHANNEL is then replaced on start (services/channel.py)
+        self.ENV_CHANNEL: int | str = normalize_chat_id(_required("CHANNEL"))
+        self.CHANNEL: int | str = self.ENV_CHANNEL
         self.BOT_TOKEN: str = _required("BOT_TOKEN")
         self.POSTGRES_URL: str = _required("POSTGRES_URL")
         self.REDIS_URL: str = _required("REDIS_URL")

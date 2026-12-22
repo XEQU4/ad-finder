@@ -3,8 +3,9 @@ from datetime import datetime, timezone
 
 from aiogram import Bot
 from aiogram.client.session.base import BaseSession
-from aiogram.methods import EditMessageText, GetChatMember, GetMe, SendMediaGroup, SendMessage, SendPhoto, SendVideo
-from aiogram.types import Chat, ChatMemberLeft, ChatMemberMember, ChatMemberOwner, Message, User
+from aiogram.exceptions import TelegramBadRequest
+from aiogram.methods import EditMessageText, GetChat, GetChatMember, GetMe, SendMediaGroup, SendMessage, SendPhoto, SendVideo
+from aiogram.types import Chat, ChatFullInfo, ChatMemberAdministrator, ChatMemberLeft, ChatMemberMember, ChatMemberOwner, Message, User
 
 BOT_USER = User(id=42, is_bot=True, first_name="AdFinder", username="adfinder_test_bot")
 
@@ -18,6 +19,7 @@ class FakeSession(BaseSession):
         self._message_id = 1000
         self.not_admins: set[int] = set()  # users who are regular members of every group
         self.bot_gone: set[int] = set()  # groups the bot was removed from
+        self.channels: dict[int, dict] = {}  # ID -> {"username", "can_post", "type"}
 
     def _message(self, chat_id) -> Message:
         self._message_id += 1
@@ -35,6 +37,27 @@ class FakeSession(BaseSession):
 
         if isinstance(method, GetMe):
             return BOT_USER
+        if isinstance(method, GetChat):
+            for chat_id, info in self.channels.items():
+                if method.chat_id in (chat_id, f"@{info.get('username')}"):
+                    return ChatFullInfo(
+                        id=chat_id, type=info.get("type", "channel"), title=f"Канал <{chat_id}>", username=info.get("username"),
+                        accent_color_id=0, max_reaction_count=1,
+                        accepted_gift_types=dict.fromkeys(
+                            ("unlimited_gifts", "limited_gifts", "unique_gifts", "premium_subscription", "gifts_from_channels"), False,
+                        ),
+                    )
+            if isinstance(method.chat_id, str):  # groups are looked up by ID and always exist
+                raise TelegramBadRequest(method=method, message="Bad Request: chat not found")
+        if isinstance(method, GetChatMember) and method.chat_id in self.channels:
+            rights = dict.fromkeys((
+                "can_be_edited", "is_anonymous", "can_manage_chat", "can_delete_messages", "can_manage_video_chats",
+                "can_restrict_members", "can_promote_members", "can_change_info", "can_invite_users",
+                "can_post_stories", "can_edit_stories", "can_delete_stories", "can_send_welcome_messages",
+            ), False)
+            return ChatMemberAdministrator(
+                user=BOT_USER, can_post_messages=self.channels[method.chat_id].get("can_post", True), **rights,
+            )
         if isinstance(method, GetChatMember):
             if method.user_id == BOT_USER.id and method.chat_id in self.bot_gone:
                 return ChatMemberLeft(user=BOT_USER)

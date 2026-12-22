@@ -13,6 +13,7 @@ from app.config import config, normalize_chat_id
 from app.keyboards.callbacks import AdminCb, CategoryCb, FilterCb, GroupCb, MyAdCb, OwnerCatCb, SelCb, TagCb, WaitCb
 
 from app.keyboards.user_ikb import OwnerIKB, UserIKB
+from app.services.channel import parse_channel
 from app.services.posts import format_ad_text, message_link, send_ad, send_ads_to_group
 from app.services.log_archive import build_log_archive
 from app.utils.parsing import (
@@ -234,3 +235,17 @@ def test_log_archive_hides_secrets_and_skips_old_files(tmp_path, monkeypatch):
         assert secret not in text
     assert "Привет" in text and "@redis:6379/0" in text
     assert build_log_archive(1, tmp_path, "error*.log") is None
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("@my_channel", "@my_channel"),
+    (" https://t.me/my_channel ", "@my_channel"),
+    ("t.me/s/my_channel/10?single", "@my_channel"),
+    ("https://t.me/c/1234567890/7", -1001234567890),
+    ("-1001234567890", -1001234567890),
+    ("https://t.me/+AbCdEf123", None),
+    ("https://example.com/my_channel", None),
+    ("", None),
+])
+def test_parse_channel(text, expected):
+    assert parse_channel(text) == expected
